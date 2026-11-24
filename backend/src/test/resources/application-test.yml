@@ -1,0 +1,18 @@
+spring:
+  docker:
+    compose:
+      enabled: false   # tests use Testcontainers instead
+
+drivehub:
+  auth:
+    jwt-secret: test-secret-test-secret-test-secret-0123456789
+    cookie-secure: false
+    otp:
+      fixed-code: "246810"
+  pii:
+    key: dGVzdC1uaWMta2V5LXRlc3QtbmljLWtleS0zMmJ5dGU=
+  jobs:
+    enabled: false      # tests run job passes themselves (JobRunner / ScheduledJob#run)
+  rate-limit:
+    enabled: false      # many sign-ins from one address; RateLimitFilterTests covers the filter
+  dev-tools: true       # NotificationsTests reads the dev inbox

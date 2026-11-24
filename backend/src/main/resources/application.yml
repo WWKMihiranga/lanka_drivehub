@@ -1,0 +1,91 @@
+spring:
+  application:
+    name: drivehub-api
+  profiles:
+    default: local
+  jackson:
+    default-property-inclusion: non_null
+  datasource:
+    hikari:
+      # READ COMMITTED, not MySQL's default REPEATABLE READ: our write paths lock rows
+      # (SELECT ... FOR UPDATE) and *then* check (clashing lessons, monthly intake, open balance).
+      # Under REPEATABLE READ those checks would read the transaction's old snapshot and miss what
+      # another booking just committed. BookingTests#parallelBookings... guards this.
+      transaction-isolation: TRANSACTION_READ_COMMITTED
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate          # schema is owned by Flyway, never by Hibernate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+        default_batch_fetch_size: 50   # loads element collections (languages, classes...) in batches
+  flyway:
+    locations: classpath:db/migration
+    validate-on-migrate: true
+  modulith:
+    events:
+      completion-mode: update
+      republish-outstanding-events-on-restart: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  port: 8080
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,modulith
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+  default-produces-media-type: application/json
+
+drivehub:
+  # Business time zone: "today", "this month", Sunday closures and reminders use this.
+  zone: Asia/Colombo
+  auth:
+    # Set per environment (>= 32 bytes). Local and test profiles provide development values.
+    jwt-secret: ${DRIVEHUB_JWT_SECRET:}
+    access-token-ttl: 15m
+    refresh-token-ttl: 30d
+    cookie-secure: true
+  pii:
+    # AES-256 key for NICs (base64, 32 bytes). Set per environment.
+    key: ${DRIVEHUB_PII_KEY:}
+  sms:
+    gateway: log          # no SMS provider contracted yet: messages are logged and kept in notification_outbox
+  notifications:
+    poll-interval: 10s    # dispatcher also wakes right after any transaction that queued a message
+    keep-sent-codes: false  # sign-in codes are blanked in the outbox once sent
+  jobs:
+    enabled: true         # reminder / alert / clean-up jobs (lk.drivehub.shared.jobs)
+  privacy:
+    deletion-grace: P7D   # "Delete my account" runs this long after the request
+  rate-limit:
+    enabled: true         # per client IP per minute; see RateLimitProperties
+  dev-tools: false        # local only: /api/v1/dev/inbox, /api/v1/dev/jobs
+  payments:
+    gateway: local        # no PayHere credentials yet; set to "payhere" + drivehub.payments.payhere.*
+  api:
+    base-path: /api/v1
+  cors:
+    allowed-origins: []

@@ -1,0 +1,40 @@
+# Root ignores for the whole repo. backend/.gitignore and frontend/.gitignore
+# still apply inside their folders (Git reads every .gitignore on the path).
+
+# Original source archives: the code now lives unpacked in backend/ and frontend/
+*.zip
+
+# Secrets and local environment: never commit real values (templates like .env.example are fine)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+kubeconfig
+*.kubeconfig
+# Kubernetes Secret manifests with real values (we commit *.example.yaml templates instead)
+*secret*.yaml
+!*secret*.example.yaml
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.idea/
+*.iml
+*.swp
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# Logs and scratch output
+*.log
+tmp/
+
+# Personal AI-assistant settings
+.claude/settings.local.json
+.claude/worktrees/

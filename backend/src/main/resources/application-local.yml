@@ -1,0 +1,40 @@
+# Local development. MySQL comes from compose.yaml (started automatically).
+spring:
+  docker:
+    compose:
+      lifecycle-management: start-only   # keep MySQL running between app restarts
+  jpa:
+    show-sql: false
+
+logging:
+  level:
+    lk.drivehub: DEBUG
+    org.flywaydb: INFO
+
+drivehub:
+  auth:
+    # Development values only. Never reuse outside your machine.
+    jwt-secret: local-development-secret-change-me-0123456789
+    cookie-secure: false            # http://localhost
+    demo-accounts: true             # GET /api/v1/auth/demo-accounts for the login page
+    otp:
+      fixed-code: "246810"          # no SMS provider yet: every code is 246810 (also logged)
+      max-per-window: 20            # demo accounts get tapped a lot locally; production default is 3 per 10 min
+  pii:
+    key: bG9jYWwtZGV2LW5pYy1rZXktMzItYnl0ZXMtbG9uZyE=
+  # No SMS provider yet: read what would have been sent at http://localhost:8080/api/v1/dev/inbox,
+  # and run any background job now with POST /api/v1/dev/jobs/{name} (GET /api/v1/dev/jobs lists them).
+  dev-tools: true
+  notifications:
+    keep-sent-codes: true           # the inbox page shows sign-in codes (always 246810 locally)
+  rate-limit:
+    auth-per-minute: 120            # demo accounts and e2e scripts sign in a lot
+  cors:
+    allowed-origins:
+      - http://localhost:3000
+  # Load the frontend demo catalogue into an empty database (lk.drivehub.devdata).
+  seed:
+    enabled: true
+    # true = wipe and regenerate the demo data on every start, so dates stay relative to today
+    # (the browser demo regenerates daily). Default false keeps your changes between restarts.
+    reset-on-start: false
