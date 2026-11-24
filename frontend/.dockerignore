@@ -1,0 +1,19 @@
+# Kept out of the build context. node_modules especially: it's large, and it was built for macOS;
+# the image installs its own Linux copy from pnpm-lock.yaml.
+node_modules/
+.next/
+out/
+coverage/
+.pnpm-store/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.git/
+.github/
+.vscode/
+.idea/

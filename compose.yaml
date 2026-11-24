@@ -1,0 +1,98 @@
+# Full DriveHub stack in containers: MySQL + backend API + frontend.
+#
+#   cp .env.example .env        # once; then edit the values
+#   docker compose up -d --build
+#   open http://localhost:3000
+#
+# This is separate from backend/compose.yaml (MySQL only, for `./mvnw spring-boot:run`).
+# Don't run both at once: both publish port 8080 for the API. Stop one with `docker compose down`.
+
+# Project name scopes containers, network and volume: drivehub-stack-backend-1, drivehub-stack_mysql-data, ...
+name: drivehub-stack
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: drivehub
+      MYSQL_USER: drivehub_app
+      # ${VAR:?message} = refuse to start when VAR is missing from .env, instead of starting with an empty password.
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+    # No "ports:" on purpose. Only containers on this Compose network can reach MySQL (as host "mysql").
+    # To look inside: docker compose exec mysql mysql -udrivehub_app -p drivehub
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # $$ = a literal $ for the shell inside the container (Compose would otherwise substitute it).
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    image: drivehub/backend:dev
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      # "mysql" resolves to the mysql container through Compose's built-in DNS. Port is the container port.
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/drivehub?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      SPRING_DATASOURCE_USERNAME: drivehub_app
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+      DRIVEHUB_JWT_SECRET: ${DRIVEHUB_JWT_SECRET:?set DRIVEHUB_JWT_SECRET in .env}
+      DRIVEHUB_PII_KEY: ${DRIVEHUB_PII_KEY:?set DRIVEHUB_PII_KEY in .env}
+      # The browser loads pages from :3000 and calls the API on :8080, so the API must allow that origin.
+      DRIVEHUB_CORS_ALLOWEDORIGINS: http://localhost:3000
+    depends_on:
+      mysql:
+        condition: service_healthy     # wait for "healthy", not just "started"
+    ports:
+      - "8080:8080"                    # host:container
+    healthcheck:
+      # Readiness = the app can serve traffic (DB reachable). Kubernetes probes use the same URL in Phase 2.
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 90s                # don't count failures while Flyway + the seeder run on first start
+    deploy:
+      resources:
+        limits:
+          memory: 1g                   # the JVM sizes its heap from this (MaxRAMPercentage=75 -> ~768 MB)
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Baked into the browser bundle at build time (see frontend/Dockerfile).
+        NEXT_PUBLIC_API_URL: http://localhost:8080/api/v1
+    image: drivehub/frontend:dev
+    environment:
+      # Used at runtime by server-side rendering: container-to-container, so the service name, not localhost.
+      API_URL: http://backend:8080/api/v1
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    restart: unless-stopped
+
+volumes:
+  mysql-data:   # survives `docker compose down`; removed only by `docker compose down -v`

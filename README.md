@@ -18,8 +18,8 @@ Each phase changes **one** thing, so when something breaks we know which change 
 | Phase | Goal | Status |
 |---|---|---|
 | 0. Baseline | Run the monolith, frontend and all tests unchanged on this Mac | Done |
-| 1. Docker | Container images for backend and frontend; whole stack in Docker Compose | Next |
-| 2. Kubernetes (monolith) | Same stack on a local [kind](https://kind.sigs.k8s.io/) cluster: Deployments, Services, ConfigMaps, Secrets, MySQL StatefulSet, probes, Ingress | Planned |
+| 1. Docker | Container images for backend and frontend; whole stack in Docker Compose | Done |
+| 2. Kubernetes (monolith) | Same stack on a local [kind](https://kind.sigs.k8s.io/) cluster: Deployments, Services, ConfigMaps, Secrets, MySQL StatefulSet, probes, Ingress | Next |
 | 3. Microservices | Strangler-fig extraction: API gateway, notification-service (RabbitMQ events), identity-service; the rest stays as core-service; a database per service | Planned |
 | 4. Operations | Kustomize/Helm, autoscaling, Prometheus + Grafana, CI that builds images | Planned |
 | 5. Cloud | The same workloads on AWS EKS | Later |
@@ -63,15 +63,58 @@ cd backend && ./mvnw verify                                   # needs Docker (Te
 cd frontend && pnpm lint && pnpm typecheck && pnpm test
 ```
 
+## Run the whole stack in Docker (Phase 1)
+
+No JDK or Node needed, only Docker. Root [compose.yaml](compose.yaml) runs three containers:
+
+```
+ browser ──:3000──▶ frontend (Next.js server) ──http://backend:8080──┐
+    │                                                                ▼
+    └─────────────:8080 (API calls from the browser)──────────▶ backend (Spring Boot) ──mysql:3306──▶ mysql
+                                                                                         (not published to the host)
+```
+
+```bash
+cp .env.example .env              # once, then put real random values in it (commands are inside)
+docker compose up -d --build      # build images, start everything, in dependency order
+docker compose ps                 # all three should be "healthy"
+open http://localhost:3000
+```
+
+| Command | What it does |
+|---|---|
+| `docker compose logs -f backend` | Follow one service's logs |
+| `docker compose exec backend sh` | Shell inside the running container |
+| `docker compose exec mysql sh -c 'mysql -udrivehub_app -p"$MYSQL_PASSWORD" drivehub'` | SQL prompt (MySQL is not published to the host) |
+| `docker compose build backend && docker compose up -d backend` | Rebuild and restart one service after a code change |
+| `docker compose down` | Stop and remove containers; **data is kept** in volume `drivehub-stack_mysql-data` |
+| `docker compose down -v` | Also delete the database volume (fresh demo data on next start) |
+
+### Images
+
+| Image | Base | Size (compressed) | Notes |
+|---|---|---|---|
+| `drivehub/backend:dev` | `eclipse-temurin:21-jre` | ~180 MB | Multi-stage Maven build; jar split into layers (libraries 73 MB, our code ~0.7 MB); runs as UID 10001; heap = 75% of the container memory limit |
+| `drivehub/frontend:dev` | `node:22-alpine` | ~85 MB | Next.js `standalone` output; runs as UID 10001 |
+
+Configuration follows one rule: **the image is the same everywhere; the environment differs.**
+Secrets (DB password, JWT secret, NIC key) come from `.env` as environment variables; the `demo`
+Spring profile ([application-demo.yml](backend/src/main/resources/application-demo.yml)) holds
+the non-secret demo settings. The one exception is the frontend's `NEXT_PUBLIC_API_URL`, which
+Next.js bakes into the browser bundle at build time (a build arg); Phase 2 removes it by serving
+the frontend and the API from one address.
+
 ### Ports on this machine
 
 | Port | Used by |
 |---|---|
-| 3000 | Frontend (Next.js) |
+| 3000 | Frontend (dev server, or the `frontend` container) |
 | 3306 | A separate Homebrew MySQL. **Not** used by this project |
-| 3307 | This project's MySQL (Docker container `drivehub-k8s-mysql-1`) |
-| 8080 | Backend API |
-| 8081 | Adminer (database browser) |
+| 3307 | MySQL for `./mvnw spring-boot:run` (container `drivehub-k8s-mysql-1`, from `backend/compose.yaml`) |
+| 8080 | Backend API (`./mvnw spring-boot:run`, or the `backend` container) |
+| 8081 | Adminer (database browser, `backend/compose.yaml` only) |
+
+The two Compose setups both use 3000/8080, so run one at a time.
 
 ## Troubleshooting log
 
@@ -82,6 +125,11 @@ Problems we hit, and how to fix them if they come back.
 | Compose reuses a MySQL container from another project | Compose identifies a project by its `name:`; another project on this Mac was also called `drivehub` | `backend/compose.yaml` uses `name: drivehub-k8s`. Check with `docker inspect <container> --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}'` |
 | `Communications link failure` when the backend starts | MySQL isn't up yet, or Docker Desktop isn't running | Start Docker Desktop, then `docker compose ps` in `backend/` |
 | Port 3307 already in use | Another container publishes 3307 | `lsof -nP -iTCP:3307 -sTCP:LISTEN`, then stop that container |
+| `pnpm install` in `docker build` fails with `ECONNRESET` / `ERR_SOCKET_TIMEOUT` | Slow internet + pnpm's 16 parallel downloads; on the Mac the pnpm store was already warm, so it never showed | `frontend/Dockerfile` uses `--network-concurrency=4` and longer fetch timeout/retries. Just re-run: finished downloads stay in the BuildKit cache |
+| First `docker build` of the backend takes 10+ minutes | Maven downloads every dependency into an empty cache inside the build | One-time cost. The `--mount=type=cache` keeps `~/.m2` between builds; an unchanged rebuild takes seconds |
+| `required variable ... is missing a value` from `docker compose` | `.env` missing or incomplete | `cp .env.example .env` and fill it in |
+| Backend container `unhealthy` | Usually it can't reach MySQL, or a secret is invalid (JWT < 32 bytes, NIC key not 32 bytes base64) | `docker compose logs backend`, look for the first `ERROR` / `Caused by` |
+| Port 8080 or 3000 already in use | The other setup (`./mvnw spring-boot:run`, `pnpm dev`) is still running | Stop it, or `lsof -nP -iTCP:8080 -sTCP:LISTEN` to find it |
 
 ## Notes
 

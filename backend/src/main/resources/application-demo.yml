@@ -1,0 +1,23 @@
+# "demo" profile: the app in a container (Docker Compose now, Kubernetes later) with the demo story.
+# Same behaviour as "local" (seeded data, fixed sign-in code, dev inbox), but:
+#   - NO secrets in this file: JWT secret, NIC key and DB password come from environment variables
+#     (DRIVEHUB_JWT_SECRET, DRIVEHUB_PII_KEY, SPRING_DATASOURCE_PASSWORD), set by Compose / a K8s Secret.
+#   - NO docker-compose integration: the database is another container, found via SPRING_DATASOURCE_URL.
+#   - Environment-specific values (DB URL, CORS origins) are also env vars, so one image runs anywhere.
+# Never use this profile for real users: everyone's sign-in code is 246810.
+
+drivehub:
+  auth:
+    cookie-secure: false            # plain http until we add TLS (Phase 2 Ingress)
+    demo-accounts: true
+    otp:
+      fixed-code: "246810"
+      max-per-window: 20
+  dev-tools: true                   # /api/v1/dev/inbox and /api/v1/dev/jobs
+  notifications:
+    keep-sent-codes: true
+  rate-limit:
+    auth-per-minute: 120
+  seed:
+    enabled: true
+    reset-on-start: false           # keep data across restarts (the volume persists it)
