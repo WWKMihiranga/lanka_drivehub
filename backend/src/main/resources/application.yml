@@ -34,6 +34,11 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  # RabbitMQ, used only with drivehub.notifications.delivery=broker (host/user/password from the environment:
+  # SPRING_RABBITMQ_HOST, SPRING_RABBITMQ_USERNAME, SPRING_RABBITMQ_PASSWORD). In local mode nothing connects.
+  rabbitmq:
+    publisher-confirm-type: correlated   # OutboxRelay waits for the broker's "stored it" before marking a row
+    publisher-returns: true          # unroutable mandatory messages come back instead of vanishing
 
 server:
   port: 8080
@@ -51,6 +56,12 @@ management:
     health:
       probes:
         enabled: true
+  health:
+    rabbit:
+      # Deliberately NOT a health check: if RabbitMQ is down, messages simply wait in notification_outbox and
+      # the relay retries. Bookings, payments and sign-in must keep working, so the broker must not make the
+      # API "unready" (Kubernetes would take every backend pod out of service for a non-critical dependency).
+      enabled: false
 
 springdoc:
   api-docs:
@@ -74,6 +85,9 @@ drivehub:
   sms:
     gateway: log          # no SMS provider contracted yet: messages are logged and kept in notification_outbox
   notifications:
+    # local  = this app sends SMS itself (OutboxDispatcher). Tests, ./mvnw spring-boot:run, Docker Compose.
+    # broker = hand them to notification-service via RabbitMQ (OutboxRelay). Kubernetes. docs/phase3-design.md
+    delivery: local
     poll-interval: 10s    # dispatcher also wakes right after any transaction that queued a message
     keep-sent-codes: false  # sign-in codes are blanked in the outbox once sent
   jobs:

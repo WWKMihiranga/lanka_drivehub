@@ -81,6 +81,13 @@
 			<scope>runtime</scope>
 		</dependency>
 
+		<!-- Messaging: OutboxRelay publishes SMS requests to RabbitMQ for notification-service
+		     (only with drivehub.notifications.delivery=broker; see docs/phase3-design.md) -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-amqp</artifactId>
+		</dependency>
+
 		<!-- API docs: /v3/api-docs and /swagger-ui.html -->
 		<dependency>
 			<groupId>org.springdoc</groupId>
@@ -135,6 +142,11 @@
 		<dependency>
 			<groupId>org.testcontainers</groupId>
 			<artifactId>testcontainers-mysql</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-rabbitmq</artifactId>
 			<scope>test</scope>
 		</dependency>
 	</dependencies>

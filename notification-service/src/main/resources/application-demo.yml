@@ -1,0 +1,5 @@
+# "demo" profile, same meaning as in the core: the containerised demo. Never for real users.
+drivehub:
+  notifications:
+    keep-sent-codes: true   # the dev inbox shows sign-in codes (always 246810 in the demo)
+  dev-tools: true

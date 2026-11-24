@@ -33,17 +33,17 @@ class OutboxNotifier implements Notifier {
 	private final Templates templates;
 	private final JdbcNotificationPrefs prefs;
 	private final SmsAllowance allowance;
-	private final OutboxDispatcher dispatcher;
+	private final OutboxWorker worker;
 
 	OutboxNotifier(JdbcTemplate jdbc, JsonMapper json, Clock clock, Templates templates, JdbcNotificationPrefs prefs, SmsAllowance allowance,
-			OutboxDispatcher dispatcher) {
+			OutboxWorker worker) {
 		this.jdbc = jdbc;
 		this.json = json;
 		this.clock = clock;
 		this.templates = templates;
 		this.prefs = prefs;
 		this.allowance = allowance;
-		this.dispatcher = dispatcher;
+		this.worker = worker;
 	}
 
 	@Override
@@ -81,7 +81,7 @@ class OutboxNotifier implements Notifier {
 			return Outcome.DUPLICATE;
 		}
 		if (outcome == Outcome.QUEUED && !sendAfter.isAfter(now)) {
-			afterCommit(dispatcher::wakeUp);
+			afterCommit(worker::wakeUp);
 		}
 		return outcome;
 	}

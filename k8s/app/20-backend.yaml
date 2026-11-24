@@ -17,6 +17,11 @@ data:
   # Every request now arrives from the Traefik pod. Trust the X-Forwarded-For header Traefik adds,
   # so the rate limiter counts real clients instead of putting everyone in one bucket.
   DRIVEHUB_RATELIMIT_TRUSTFORWARDEDFOR: "true"
+  # Phase 3 strangler toggle: SMS go to notification-service through RabbitMQ (OutboxRelay) instead of
+  # being sent by this app. Roll back: set "local", then `kubectl -n drivehub rollout restart deployment/backend`.
+  DRIVEHUB_NOTIFICATIONS_DELIVERY: broker
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: drivehub
   # No CORS setting: the gateway serves the site and /api from one origin (http://localhost), so the
   # browser never makes a cross-origin call.
 ---
@@ -54,7 +59,7 @@ spec:
       terminationGracePeriodSeconds: 45
       containers:
         - name: backend
-          image: drivehub/backend:0.1.0
+          image: drivehub/backend:0.2.0      # 0.2.0 = Phase 3 (OutboxRelay). A new build gets a new tag.
           imagePullPolicy: IfNotPresent      # use the image `kind load` put on the node; never pull
           envFrom:
             - configMapRef: { name: backend-config }
@@ -65,6 +70,8 @@ spec:
               valueFrom: { secretKeyRef: { name: drivehub-secrets, key: DRIVEHUB_JWT_SECRET } }
             - name: DRIVEHUB_PII_KEY
               valueFrom: { secretKeyRef: { name: drivehub-secrets, key: DRIVEHUB_PII_KEY } }
+            - name: SPRING_RABBITMQ_PASSWORD
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: RABBITMQ_PASSWORD } }
           ports:
             - { name: http, containerPort: 8080 }
           # Spring Boot's Actuator has endpoints made for these probes (management.endpoint.health.probes):

@@ -1,0 +1,102 @@
+# RabbitMQ: the message broker between the core (publisher) and notification-service (consumer).
+# A StatefulSet for the same reasons as MySQL: stable name and its own disk. RabbitMQ also names its
+# data directory after the node ("rabbit@rabbitmq-0"), so a pod that came back with a different
+# hostname would not find its own queues. The stable StatefulSet name guarantees it does.
+#
+# Management UI (not exposed through the gateway):
+#   kubectl -n drivehub port-forward svc/rabbitmq 15672   ->  http://localhost:15672  (user drivehub, RABBITMQ_PASSWORD from .env)
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-config
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: rabbitmq, app.kubernetes.io/part-of: drivehub }
+data:
+  # Loaded from /etc/rabbitmq/conf.d/. RabbitMQ blocks publishers when memory passes the watermark;
+  # an absolute value below the container limit keeps it from being OOM-killed first.
+  10-drivehub.conf: |
+    vm_memory_high_watermark.absolute = 300MiB
+    disk_free_limit.absolute = 200MB
+    loopback_users = none
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: rabbitmq, app.kubernetes.io/part-of: drivehub }
+spec:
+  selector: { app.kubernetes.io/name: rabbitmq }
+  ports:
+    - { name: amqp, port: 5672, targetPort: amqp }
+    - { name: management, port: 15672, targetPort: management }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: rabbitmq, app.kubernetes.io/part-of: drivehub }
+spec:
+  serviceName: rabbitmq
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: rabbitmq }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: rabbitmq, app.kubernetes.io/part-of: drivehub }
+    spec:
+      # The alpine image's "rabbitmq" user is UID 100 / GID 101 (not 999 as in the MySQL image).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4.2-management-alpine
+          env:
+            - { name: RABBITMQ_DEFAULT_USER, value: drivehub }
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: RABBITMQ_PASSWORD } }
+          ports:
+            - { name: amqp, containerPort: 5672 }
+            - { name: management, containerPort: 15672 }
+          startupProbe:
+            exec: { command: ["rabbitmq-diagnostics", "-q", "ping"] }
+            periodSeconds: 5
+            timeoutSeconds: 10
+            failureThreshold: 36
+          readinessProbe:
+            # "Can clients connect?", not just "is the Erlang VM up?"
+            exec: { command: ["rabbitmq-diagnostics", "-q", "check_port_connectivity"] }
+            periodSeconds: 10
+            timeoutSeconds: 10
+          livenessProbe:
+            exec: { command: ["rabbitmq-diagnostics", "-q", "ping"] }
+            periodSeconds: 30
+            timeoutSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/rabbitmq }
+            - { name: config, mountPath: /etc/rabbitmq/conf.d/10-drivehub.conf, subPath: 10-drivehub.conf }
+      volumes:
+        - name: config
+          configMap: { name: rabbitmq-config }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels: { app.kubernetes.io/name: rabbitmq }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: standard
+        resources:
+          requests: { storage: 1Gi }

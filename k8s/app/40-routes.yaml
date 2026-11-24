@@ -1,6 +1,7 @@
 # HTTPRoute: which URL paths go to which Service. It attaches to the shared Gateway that the platform
 # (Traefik's Helm chart) owns in namespace "traefik", listener "web" (http://localhost).
 #
+#   http://localhost/api/v1/notifications/...  -> notification-service:8080   (Phase 3)
 #   http://localhost/api/...         -> backend:8080
 #   http://localhost/swagger-ui...   -> backend:8080   (API docs)
 #   http://localhost/v3/api-docs     -> backend:8080
@@ -20,6 +21,12 @@ spec:
       namespace: traefik
       sectionName: web
   rules:
+    # This is the "API gateway" of the microservices: one public address, path-based routing to each
+    # service. /api/v1/notifications is a longer prefix than /api, so it wins.
+    - matches:
+        - path: { type: PathPrefix, value: /api/v1/notifications }
+      backendRefs:
+        - { name: notification-service, port: 8080 }
     - matches:
         - path: { type: PathPrefix, value: /api }
         - path: { type: PathPrefix, value: /swagger-ui }

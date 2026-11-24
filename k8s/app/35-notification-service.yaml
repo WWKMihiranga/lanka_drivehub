@@ -1,0 +1,98 @@
+# notification-service: consumes sms.requested from RabbitMQ, delivers SMS, keeps its own delivery log.
+# Two replicas from the start: they are "competing consumers" on one queue (RabbitMQ hands each message
+# to one of them), and the dispatcher claims rows with SKIP LOCKED, so neither duplicates the other's work.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notification-service-config
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: notification-service, app.kubernetes.io/part-of: drivehub }
+data:
+  SPRING_PROFILES_ACTIVE: demo
+  # Its own database and user (k8s/app/25-notifications-db.yaml). Same MySQL server as the core.
+  SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/notifications?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+  SPRING_DATASOURCE_USERNAME: notification_svc
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: drivehub
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: notification-service, app.kubernetes.io/part-of: drivehub }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: notification-service }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: notification-service, app.kubernetes.io/part-of: drivehub }
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: notification-service }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: notification-service
+          image: drivehub/notification-service:0.1.0
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: notification-service-config }
+          env:
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: NOTIFICATIONS_DB_PASSWORD } }
+            - name: SPRING_RABBITMQ_PASSWORD
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: RABBITMQ_PASSWORD } }
+          ports:
+            - { name: http, containerPort: 8080 }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }   # includes the database (application.yml)
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
+          resources:
+            requests: { cpu: 100m, memory: 320Mi }
+            limits: { memory: 512Mi }          # heap = 75% = 384 MB: plenty for a small consumer
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: notification-service, app.kubernetes.io/part-of: drivehub }
+spec:
+  selector: { app.kubernetes.io/name: notification-service }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

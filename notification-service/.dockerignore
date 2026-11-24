@@ -1,0 +1,13 @@
+# What `docker build` must NOT send to the Docker daemon (the "build context").
+# Smaller context = faster builds, and no local junk or secrets baked into an image.
+target/
+.idea/
+.vscode/
+*.iml
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+# The wrapper jar is downloaded by mvnw inside the build; never copy a local one.
+.mvn/wrapper/maven-wrapper.jar

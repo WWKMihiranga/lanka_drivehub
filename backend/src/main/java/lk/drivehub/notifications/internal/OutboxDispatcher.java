@@ -13,6 +13,7 @@ import jakarta.annotation.PreDestroy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -23,9 +24,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  * also polls (catches messages scheduled for later and retries). Rows are claimed with
  * {@code FOR UPDATE SKIP LOCKED}, so several instances never send the same row. A failed send is
  * retried after 1, 5 and 25 minutes, then marked {@code failed}.
+ * <p>
+ * Active with {@code drivehub.notifications.delivery=local} (the default). With {@code broker},
+ * {@link OutboxRelay} hands the rows to notification-service instead (see docs/phase3-design.md).
  */
 @Component
-class OutboxDispatcher {
+@ConditionalOnProperty(name = "drivehub.notifications.delivery", havingValue = "local", matchIfMissing = true)
+class OutboxDispatcher implements OutboxWorker {
 
 	private static final Logger log = LoggerFactory.getLogger(OutboxDispatcher.class);
 	static final int MAX_ATTEMPTS = 4;
@@ -59,7 +64,8 @@ class OutboxDispatcher {
 	}
 
 	/** Coalesces wake-ups: at most one extra pass waits behind the running one. */
-	void wakeUp() {
+	@Override
+	public void wakeUp() {
 		if (wakeQueued.compareAndSet(false, true)) {
 			worker.execute(() -> {
 				wakeQueued.set(false);

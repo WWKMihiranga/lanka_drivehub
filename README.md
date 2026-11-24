@@ -10,6 +10,9 @@ with no cloud account.
 |---|---|---|
 | [backend/](backend/) | Spring Boot 4.1 API (Java 21, Spring Modulith, MySQL 8.4, Flyway) | [backend/README.md](backend/README.md) |
 | [frontend/](frontend/) | Next.js 16 web app (mock mode or API mode) | [frontend/README.md](frontend/README.md) |
+| [notification-service/](notification-service/) | Spring Boot 4.1 service that delivers SMS (RabbitMQ consumer, own DB) | [notification-service/README.md](notification-service/README.md) |
+| [k8s/](k8s/) | Kubernetes manifests, cluster config, `up.sh` / `down.sh` | [k8s/README.md](k8s/README.md) |
+| [docs/](docs/) | Design notes | [docs/phase3-design.md](docs/phase3-design.md) |
 
 ## Roadmap
 
@@ -20,15 +23,16 @@ Each phase changes **one** thing, so when something breaks we know which change 
 | 0. Baseline | Run the monolith, frontend and all tests unchanged on this Mac | Done |
 | 1. Docker | Container images for backend and frontend; whole stack in Docker Compose | Done |
 | 2. Kubernetes (monolith) | Same stack on a local [kind](https://kind.sigs.k8s.io/) cluster: Deployments, Services, ConfigMaps, Secrets, MySQL StatefulSet, probes, Gateway API (Traefik). See [k8s/README.md](k8s/README.md) | Done |
-| 3. Microservices | Strangler-fig extraction: API gateway, notification-service (RabbitMQ events), identity-service; the rest stays as core-service; a database per service | Next |
-| 4. Operations | Kustomize/Helm, autoscaling, Prometheus + Grafana, CI that builds images | Planned |
+| 3. Microservices | Strangler-fig extraction of **notification-service** (RabbitMQ, transactional outbox, its own database). Identity stays in the core and the Gateway API is our API gateway: see [docs/phase3-design.md](docs/phase3-design.md) | Done |
+| 4. Operations | Kustomize/Helm, autoscaling, Prometheus + Grafana, CI that builds images | Next |
 | 5. Cloud | The same workloads on AWS EKS | Later |
 
-**Why not one service per module?** The backend has 14 modules, but they are tightly linked:
+**Why only one service so far?** The backend has 14 modules, but they are tightly linked:
 `enrolment` uses 8 other modules, `portal` uses 11, and their tables reference each other with
 foreign keys. Splitting along every module would make a *distributed monolith*: every request
 would need many network calls, with none of the benefits of independent services. We extract
-only the parts with clean boundaries.
+only parts with an **asynchronous** boundary. SMS delivery has one (the outbox); identity doesn't
+(its sign-in changes other modules' data inside one transaction).
 
 ## Requirements
 
@@ -144,6 +148,10 @@ Problems we hit, and how to fix them if they come back.
 | Port 8080 or 3000 already in use | The other setup (`./mvnw spring-boot:run`, `pnpm dev`) is still running | Stop it, or `lsof -nP -iTCP:8080 -sTCP:LISTEN` to find it |
 | `kind load docker-image mysql:8.4` fails: `content digest ... not found` | Multi-platform image; Docker Desktop has only this Mac's platform locally, and kind imports all | `docker save --platform linux/arm64 mysql:8.4 -o m.tar && kind load image-archive m.tar --name drivehub` (`k8s/up.sh` does this) |
 | `next build` fails: `TypeError: Invalid URL` with input `/api/v1/...` | Server-side code got the relative browser URL; a server has no page to resolve it against | `SERVER_API_URL` in `frontend/src/lib/data/config.ts` now falls back to an absolute URL |
+| A message nobody could receive was marked `sent` (relay test passed alone, failed with others) | Race: Spring AMQP's `ReturnsCallback` runs on another thread and can arrive after the publisher confirm | `OutboxRelay` uses correlated confirms: the "returned" flag is guaranteed to be set before the confirm completes |
+| After switching `DRIVEHUB_NOTIFICATIONS_DELIVERY`, a message went out the "old" way | During a rolling update old and new pods run side by side, and both poll the outbox | Expected and safe (SKIP LOCKED: exactly one sends it). Use `strategy: Recreate` when an overlap is not acceptable |
+| `kubectl logs deploy/backend` shows nothing for a request you just made | With a pod terminating, `deploy/...` may pick the old pod (`Found 2 pods, using ...`) | `kubectl get pods`, then `kubectl logs <the new pod>`; or `kubectl logs -l app.kubernetes.io/name=backend --prefix` |
+| notification-service rejects every message to the DLQ | The core's message doesn't match the contract (field renamed?) | `rabbitmqctl list_queues`, inspect the DLQ in the management UI, compare with docs/phase3-design.md section 4 |
 | Pods stuck in `ImagePullBackOff` on kind | Image was never loaded into the nodes | `k8s/up.sh` (or `kind load docker-image ... --name drivehub`) |
 | Changed code, rebuilt, but the cluster still runs the old version | Same tag (`0.1.0`), so the Deployment spec didn't change and the pods weren't replaced | `kubectl -n drivehub rollout restart deployment/backend` (`k8s/up.sh` does this). Proper fix: a new tag per build (Phase 4) |
 | http://localhost answers `404 page not found` (plain text) | That's Traefik with no matching route: HTTPRoute missing or not accepted | `kubectl -n drivehub get httproute drivehub -o yaml`, check `status` |

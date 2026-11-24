@@ -1,0 +1,51 @@
+# notification-service. Environment-specific values come from environment variables (12-factor):
+#   SPRING_DATASOURCE_URL / _USERNAME / _PASSWORD   database "notifications" (this service's own)
+#   SPRING_RABBITMQ_HOST / _USERNAME / _PASSWORD    the broker
+spring:
+  application:
+    name: notification-service
+  datasource:
+    url: jdbc:mysql://localhost:3306/notifications?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    hikari:
+      maximum-pool-size: 5          # a small service: few concurrent queries
+  flyway:
+    locations: classpath:db/migration
+  rabbitmq:
+    listener:
+      simple:
+        prefetch: 20                # messages in flight per consumer before acks
+        retry:
+          # Transient failures (database briefly down): retry in-process with back-off 1s, 2s, 4s, 8s, 10s...
+          # After that the message is rejected and RabbitMQ dead-letters it to notification-service.sms.dlq.
+          enabled: true
+          max-retries: 6
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 10s
+
+server:
+  port: 8080
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        # Ready = can do its job: the database must be up. Liveness stays "process OK" only (the default), so a
+        # database or broker outage never makes Kubernetes restart this pod in a loop.
+        readiness:
+          include: readinessState,db
+
+drivehub:
+  sms:
+    gateway: log                    # no provider contracted yet: messages are logged
+  notifications:
+    poll-interval: 10s              # also woken right after each new message
+    keep-sent-codes: false          # blank sign-in codes once sent
+  dev-tools: false                  # /api/v1/notifications/dev/** only when true

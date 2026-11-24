@@ -1,0 +1,52 @@
+# Database-per-service: notification-service gets its own database "notifications" and its own MySQL
+# user, which can access nothing else. Both live on the existing MySQL server (schema-per-service);
+# ownership is enforced by credentials, not by a second server.
+#
+# A Job runs a Pod to completion once (unlike a Deployment, which keeps pods running). The SQL is
+# idempotent (IF NOT EXISTS, ALTER USER), so k8s/up.sh deletes and re-runs it every time; that also
+# applies a changed NOTIFICATIONS_DB_PASSWORD from .env.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: notifications-db-init
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: notifications-db-init, app.kubernetes.io/part-of: drivehub }
+spec:
+  backoffLimit: 6                    # retries if MySQL isn't reachable yet
+  ttlSecondsAfterFinished: 3600      # clean up the finished Job after an hour
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: notifications-db-init, app.kubernetes.io/part-of: drivehub }
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: init
+          image: mysql:8.4                 # only for its mysql client
+          env:
+            - name: MYSQL_PWD              # read by the mysql client, so the password isn't on the command line
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: MYSQL_ROOT_PASSWORD } }
+            - name: SVC_PASSWORD
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: NOTIFICATIONS_DB_PASSWORD } }
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              mysql -h mysql -u root <<SQL
+              CREATE DATABASE IF NOT EXISTS notifications CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+              CREATE USER IF NOT EXISTS 'notification_svc'@'%' IDENTIFIED BY '${SVC_PASSWORD}';
+              ALTER USER 'notification_svc'@'%' IDENTIFIED BY '${SVC_PASSWORD}';
+              GRANT ALL PRIVILEGES ON notifications.* TO 'notification_svc'@'%';
+              SQL
+              echo "database notifications and user notification_svc are ready"
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
