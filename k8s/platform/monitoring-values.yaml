@@ -1,0 +1,78 @@
+# Helm values for kube-prometheus-stack: Prometheus (collects and stores metrics), Grafana (dashboards),
+# the Prometheus Operator (turns ServiceMonitor / PrometheusRule resources into Prometheus config),
+# kube-state-metrics (Kubernetes objects as metrics) and node-exporter (node CPU/memory/disk).
+#
+# Install (k8s/up.sh does this):
+#   helm upgrade --install monitoring prometheus-community/kube-prometheus-stack --version 93.9.0 \
+#     -n monitoring --create-namespace -f k8s/platform/monitoring-values.yaml
+#
+# Sized for a laptop: short retention, small requests, no Alertmanager.
+
+# Alertmanager routes alerts to Slack/e-mail/PagerDuty. Nowhere to send them locally, so alerts are only
+# visible in Prometheus (Status > Alerts). Turn it on in Phase 5.
+alertmanager:
+  enabled: false
+
+# On kind these control-plane parts listen on 127.0.0.1 inside the node, so Prometheus can't scrape
+# them: their targets would just show as DOWN. (Managed clusters like EKS don't expose them at all.)
+kubeEtcd: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
+
+prometheus:
+  prometheusSpec:
+    # By default the operator only picks up ServiceMonitors/rules carrying this Helm release's label.
+    # false = pick up every ServiceMonitor, PodMonitor and PrometheusRule in every namespace, so app teams
+    # just add one next to their Deployment (k8s/base/50-monitoring.yaml).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 2d
+    resources:
+      requests: { cpu: 100m, memory: 400Mi }
+      limits: { memory: 1Gi }
+
+grafana:
+  admin:
+    existingSecret: grafana-admin       # created by k8s/up.sh from GRAFANA_ADMIN_PASSWORD in .env
+    userKey: admin-user
+    passwordKey: admin-password
+  # Lesson learned: without a disk, every restart re-creates Grafana's internal database (hundreds of
+  # migrations, ~9 CPU cores for minutes). That outlasted the liveness probe, which killed it, which
+  # started the migrations again: a restart loop. A small volume makes the migrations a one-time cost.
+  persistence:
+    enabled: true
+    size: 1Gi
+  # The chart's liveness probe allows 60 s + 10 x 10 s. Allow a slow first start on a laptop: 60 s + 30 x 10 s.
+  livenessProbe:
+    httpGet: { path: /api/health, port: 3000 }
+    initialDelaySeconds: 60
+    periodSeconds: 10
+    timeoutSeconds: 30
+    failureThreshold: 30
+  resources:
+    requests: { cpu: 100m, memory: 192Mi }
+    limits: { memory: 512Mi }
+  grafana.ini:
+    analytics:
+      check_for_updates: false          # no calls home to grafana.com (slow line, and not needed)
+      check_for_plugin_updates: false
+      reporting_enabled: false
+  # The sidecar loads every ConfigMap labelled grafana_dashboard: "1" in any namespace as a dashboard
+  # (k8s/base/dashboards/drivehub.json). That's "dashboards as code".
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+kube-state-metrics:
+  resources:
+    requests: { cpu: 20m, memory: 48Mi }
+    limits: { memory: 192Mi }
+
+prometheus-node-exporter:
+  resources:
+    requests: { cpu: 20m, memory: 24Mi }
+    limits: { memory: 96Mi }

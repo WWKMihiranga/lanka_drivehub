@@ -1,0 +1,46 @@
+# Overlay "local": the base, as it runs on the kind cluster on this Mac.
+# Phase 5 adds overlays/aws next to it; the base stays the same.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: drivehub
+
+resources:
+  - ../../base
+
+# The ONE place where our image versions are set. A new build of changed code gets a new tag here;
+# k8s/up.sh reads the tags from this file to build and load matching images.
+images:
+  - name: drivehub/backend
+    newTag: 0.3.0
+  - name: drivehub/frontend
+    newTag: 0.2.0   # Phase 4: forwards the visitor IP to the API (rate-limit fix)
+  - name: drivehub/notification-service
+    newTag: 0.2.0
+
+# Settings that belong to this environment, merged into the base's generated ConfigMaps.
+configMapGenerator:
+  - name: backend-config
+    behavior: merge
+    literals:
+      - SPRING_PROFILES_ACTIVE=demo        # seeded demo data, fixed sign-in code: never for real users
+  - name: notification-service-config
+    behavior: merge
+    literals:
+      - SPRING_PROFILES_ACTIVE=demo
+
+# Secrets from .env, ONE PER PURPOSE. Each Secret's name gets a hash of its content, and a changed hash
+# restarts every pod that references it. With a single Secret, adding a key anywhere restarted MySQL and
+# RabbitMQ too (seen in Phase 4). Split like this, a new JWT secret restarts only the backend, and each pod
+# can read only the keys it needs (least privilege).
+# Kustomize may only read files inside this folder: k8s/up.sh writes secrets/*.env from the root .env
+# (git-ignored, owner-only).
+secretGenerator:
+  - name: mysql-credentials              # mysql, backend (app password), notifications-db-init (root)
+    envs: [secrets/mysql.env]
+  - name: rabbitmq-credentials           # rabbitmq, backend, notification-service
+    envs: [secrets/rabbitmq.env]
+  - name: backend-secrets                # backend only
+    envs: [secrets/backend.env]
+  - name: notifications-db-credentials   # notification-service, notifications-db-init
+    envs: [secrets/notifications-db.env]

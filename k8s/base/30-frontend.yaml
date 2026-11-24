@@ -1,4 +1,5 @@
-# Frontend (Next.js server): Deployment + Service. Stateless, so it runs 2 replicas from the start.
+# Frontend (Next.js server): Deployment + Service. Stateless; the number of pods (2 to 5) is set by the
+# HorizontalPodAutoscaler in 60-autoscaling.yaml, so there is no `replicas:` here.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -7,7 +8,6 @@ metadata:
   namespace: drivehub
   labels: { app.kubernetes.io/name: frontend, app.kubernetes.io/part-of: drivehub }
 spec:
-  replicas: 2
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
@@ -35,7 +35,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: frontend
-          image: drivehub/frontend:0.1.0
+          image: drivehub/frontend      # tag: set in k8s/overlays/local/kustomization.yaml (images:)
           imagePullPolicy: IfNotPresent
           env:
             # Server-side rendering calls the API inside the cluster, straight to the backend Service

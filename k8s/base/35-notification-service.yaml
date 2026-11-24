@@ -2,20 +2,6 @@
 # Two replicas from the start: they are "competing consumers" on one queue (RabbitMQ hands each message
 # to one of them), and the dispatcher claims rows with SKIP LOCKED, so neither duplicates the other's work.
 ---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: notification-service-config
-  namespace: drivehub
-  labels: { app.kubernetes.io/name: notification-service, app.kubernetes.io/part-of: drivehub }
-data:
-  SPRING_PROFILES_ACTIVE: demo
-  # Its own database and user (k8s/app/25-notifications-db.yaml). Same MySQL server as the core.
-  SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/notifications?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
-  SPRING_DATASOURCE_USERNAME: notification_svc
-  SPRING_RABBITMQ_HOST: rabbitmq
-  SPRING_RABBITMQ_USERNAME: drivehub
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,15 +34,15 @@ spec:
       terminationGracePeriodSeconds: 45
       containers:
         - name: notification-service
-          image: drivehub/notification-service:0.1.0
+          image: drivehub/notification-service      # tag: set in k8s/overlays/local/kustomization.yaml (images:)
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef: { name: notification-service-config }
           env:
             - name: SPRING_DATASOURCE_PASSWORD
-              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: NOTIFICATIONS_DB_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: notifications-db-credentials, key: NOTIFICATIONS_DB_PASSWORD } }
             - name: SPRING_RABBITMQ_PASSWORD
-              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: RABBITMQ_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: rabbitmq-credentials, key: RABBITMQ_PASSWORD } }
           ports:
             - { name: http, containerPort: 8080 }
           startupProbe:

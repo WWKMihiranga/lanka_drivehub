@@ -14,6 +14,8 @@
 *.jks
 kubeconfig
 *.kubeconfig
+# Per-Secret env files that k8s/up.sh writes from .env for Kustomize
+k8s/overlays/*/secrets/
 # Kubernetes Secret manifests with real values (we commit *.example.yaml templates instead)
 *secret*.yaml
 !*secret*.example.yaml

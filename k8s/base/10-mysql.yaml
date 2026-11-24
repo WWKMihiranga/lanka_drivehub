@@ -56,11 +56,11 @@ spec:
             - { name: MYSQL_DATABASE, value: drivehub }
             - { name: MYSQL_USER, value: drivehub_app }
             - { name: TZ, value: UTC }
-            # Secret values are referenced, never written here. The Secret is created from the root .env file.
+            # Secret values are referenced, never written here. Secrets are generated from the root .env by the overlay (one Secret per purpose).
             - name: MYSQL_PASSWORD
-              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: MYSQL_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: mysql-credentials, key: MYSQL_PASSWORD } }
             - name: MYSQL_ROOT_PASSWORD
-              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: MYSQL_ROOT_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: mysql-credentials, key: MYSQL_ROOT_PASSWORD } }
           ports:
             - { name: mysql, containerPort: 3306 }
           # Three probes, three questions:

@@ -1,0 +1,8 @@
+# metrics-server: live CPU/memory per pod and node (the "Metrics API"). Used by `kubectl top` and by the
+# HorizontalPodAutoscaler. It is NOT Prometheus: it keeps only the latest values, no history.
+#
+#   helm upgrade --install metrics-server metrics-server/metrics-server --version 3.14.0 -n kube-system -f k8s/platform/metrics-server-values.yaml
+args:
+  # kind's kubelets use self-signed serving certificates. Fine on a laptop; never on a real cluster
+  # (EKS kubelets have proper certificates, so this flag isn't needed there).
+  - --kubelet-insecure-tls

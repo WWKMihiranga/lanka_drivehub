@@ -3,6 +3,8 @@
  * Called from server components. In "mock" mode it derives everything from the local seed,
  * exactly as the pages did before; in "api" mode it calls drivehub-api.
  */
+import { headers } from "next/headers";
+import { unstable_rethrow } from "next/navigation";
 import { cache } from "react";
 import { BRANCHES, INSTRUCTORS, PACKAGES, SCHOOLS, buildSeed } from "@/lib/seed";
 import type { FeaturedReview, Package, PublicStats, Review, School, SchoolProfileData, SchoolSummary, VehicleClass } from "@/lib/types";
@@ -17,9 +19,27 @@ const CLASSES: VehicleClass[] = ["B", "A", "B1", "C"];
  */
 const PROFILE_REVALIDATE_SECONDS = 60;
 
+/**
+ * Per-request (uncached) API calls carry the visitor's IP. The API rate-limits per client IP, and these
+ * calls come from this Next.js server, not from the browser: without the header, every visitor would share
+ * one budget (600 requests/min per frontend pod), and a busy home page would get 429s for everyone.
+ * Found by the Phase 4 load test. The gateway (Traefik) sets X-Forwarded-For to the real client and drops
+ * any value a client sends itself, so the header can't be used to dodge the limit from outside.
+ * Not added to cached (revalidate) calls: a per-visitor header would split the shared cache.
+ */
+async function visitorHeaders(): Promise<Record<string, string> | undefined> {
+  try {
+    const ip = (await headers()).get("x-forwarded-for");
+    return ip ? { "X-Forwarded-For": ip } : undefined;
+  } catch (e) {
+    unstable_rethrow(e); // Next.js signals "render this page per request" by throwing: let it through
+    return undefined; // outside a request (e.g. at build time)
+  }
+}
+
 /** Listed schools in featured order (search filters them in the browser). */
 export const getSchoolList = cache(async (): Promise<SchoolSummary[]> => {
-  if (USE_API) return apiFetch<SchoolSummary[]>("/public/schools");
+  if (USE_API) return apiFetch<SchoolSummary[]>("/public/schools", { headers: await visitorHeaders() });
   return SCHOOLS.filter((s) => s.status === "active").map(mockSummary);
 });
 
@@ -60,7 +80,7 @@ export const getSchoolReviews = cache(async (slug: string): Promise<Review[]> =>
 
 /** Latest reviews across schools, for the home page. */
 export const getFeaturedReviews = cache(async (): Promise<FeaturedReview[]> => {
-  if (USE_API) return apiFetch<FeaturedReview[]>("/public/reviews/featured", { query: { limit: "6" } });
+  if (USE_API) return apiFetch<FeaturedReview[]>("/public/reviews/featured", { query: { limit: "6" }, headers: await visitorHeaders() });
   return demoReviews()
     .slice(0, 6)
     .map((r) => ({ ...r, schoolName: SCHOOLS.find((s) => s.id === r.schoolId)!.name }));
@@ -68,7 +88,7 @@ export const getFeaturedReviews = cache(async (): Promise<FeaturedReview[]> => {
 
 /** Home page figures. */
 export const getPublicStats = cache(async (): Promise<PublicStats> => {
-  if (USE_API) return apiFetch<PublicStats>("/public/stats");
+  if (USE_API) return apiFetch<PublicStats>("/public/stats", { headers: await visitorHeaders() });
   const active = SCHOOLS.filter((s) => s.status === "active");
   // The demo has always priced categories over every package in the seed.
   const classes = Object.fromEntries(CLASSES.map((c) => [c, classStats(PACKAGES.filter((p) => p.cls === c))])) as PublicStats["classes"];

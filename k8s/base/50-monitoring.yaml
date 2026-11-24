@@ -1,0 +1,87 @@
+# Monitoring for the app, next to the app (the platform's Prometheus picks these up from any namespace).
+#   ServiceMonitor  = "scrape the Services with these labels, on this port and path, every 30 s"
+#   PrometheusRule  = alert rules, as code
+# Requires the Prometheus Operator CRDs (installed with kube-prometheus-stack by k8s/up.sh).
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: backend
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: backend }
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: backend }
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: notification-service
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: notification-service }
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: notification-service }
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rabbitmq
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: rabbitmq }
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: rabbitmq }
+  endpoints:
+    - port: prometheus
+      path: /metrics/per-object        # per-queue numbers (the default /metrics is totals only)
+      interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: drivehub
+  namespace: drivehub
+spec:
+  groups:
+    - name: drivehub.notifications
+      rules:
+        # Alert on what users feel ("my code didn't arrive"), not on causes ("RabbitMQ pod restarted").
+        # One symptom alert covers every cause: broker down, relay failing, notification-service missing.
+        - alert: SmsDeliveryStuck
+          expr: max(drivehub_outbox_oldest_due_seconds) > 120
+          for: 2m
+          labels: { severity: critical }
+          annotations:
+            summary: "SMS have been waiting more than 2 minutes in the core's outbox"
+            description: "Oldest due message is {{ $value | humanizeDuration }} old. Check RabbitMQ, the relay logs (backend) and notification-service."
+        - alert: SmsDeadLettered
+          expr: max(rabbitmq_queue_messages{queue="notification-service.sms.dlq"}) > 0
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "Messages in the dead-letter queue"
+            description: "{{ $value }} message(s) could not be processed. Inspect them in the RabbitMQ UI (queue notification-service.sms.dlq)."
+        - alert: SmsDeliveryFailing
+          expr: increase(drivehub_sms_failed_total[15m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "SMS failed after all retries in the last 15 minutes"
+    - name: drivehub.api
+      rules:
+        - alert: ApiHighErrorRate
+          expr: |
+            sum(rate(http_server_requests_seconds_count{application="drivehub-api", status=~"5.."}[5m]))
+              / sum(rate(http_server_requests_seconds_count{application="drivehub-api"}[5m])) > 0.05
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: "More than 5% of API requests fail with a 5xx"

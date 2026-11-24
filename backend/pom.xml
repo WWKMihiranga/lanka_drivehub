@@ -81,6 +81,13 @@
 			<scope>runtime</scope>
 		</dependency>
 
+		<!-- Metrics in Prometheus format at /actuator/prometheus (scraped inside the cluster; Phase 4) -->
+		<dependency>
+			<groupId>io.micrometer</groupId>
+			<artifactId>micrometer-registry-prometheus</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+
 		<!-- Messaging: OutboxRelay publishes SMS requests to RabbitMQ for notification-service
 		     (only with drivehub.notifications.delivery=broker; see docs/phase3-design.md) -->
 		<dependency>

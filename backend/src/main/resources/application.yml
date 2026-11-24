@@ -51,11 +51,19 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,modulith
+        # prometheus: metrics for Prometheus. /actuator is never routed by the gateway, so only
+        # in-cluster clients (Prometheus, probes) reach it.
+        include: health,info,modulith,prometheus
   endpoint:
     health:
       probes:
         enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}   # every metric says which service it came from
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true             # lets Grafana compute p95/p99 latency across all pods
   health:
     rabbit:
       # Deliberately NOT a health check: if RabbitMQ is down, messages simply wait in notification_outbox and

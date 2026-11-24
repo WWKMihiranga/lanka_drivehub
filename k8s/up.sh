@@ -2,23 +2,30 @@
 # Creates or updates the whole local Kubernetes setup. Safe to re-run: every step is idempotent.
 #
 #   k8s/up.sh                # build images, load them into kind, apply everything
-#   SKIP_BUILD=1 k8s/up.sh   # re-apply manifests only (images already loaded)
+#   SKIP_BUILD=1 k8s/up.sh   # re-apply only (images already loaded)
 #
 # Each step is a command you can also run by hand: see k8s/README.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CLUSTER=drivehub
-# Our images. Each tag must match the image: line in its k8s/app/*.yaml. New build of changed code -> new tag.
-BACKEND_TAG=0.2.0
-FRONTEND_TAG=0.1.0
-NOTIFICATION_TAG=0.1.0
+OVERLAY=k8s/overlays/local
 # Upstream images, loaded from this Mac instead of pulled by every node over a slow line.
 UPSTREAM_IMAGES=(mysql:8.4 rabbitmq:4.2-management-alpine)
 GATEWAY_API_VERSION=v1.6.3       # Gateway API CRDs supported by the Traefik chart below
 TRAEFIK_CHART_VERSION=42.4.2
+METRICS_SERVER_CHART_VERSION=3.14.0
+MONITORING_CHART_VERSION=93.9.0
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+
+# Image tags have ONE source of truth: the overlay's `images:` list.
+tag_of() {
+  awk -v img="$1" '$0 ~ "name: "img"$" {found=1; next} found && /newTag:/ {print $2; exit}' "$OVERLAY/kustomization.yaml"
+}
+BACKEND_TAG=$(tag_of drivehub/backend)
+FRONTEND_TAG=$(tag_of drivehub/frontend)
+NOTIFICATION_TAG=$(tag_of drivehub/notification-service)
 
 # `kind load docker-image` fails for multi-platform images Docker Desktop holds only one platform of
 # ("content digest ... not found"). Export just this Mac's platform and load the archive instead.
@@ -36,12 +43,13 @@ load_upstream() {
 }
 
 [ -f .env ] || { echo "Missing .env: cp .env.example .env, then fill it in."; exit 1; }
-for key in MYSQL_PASSWORD MYSQL_ROOT_PASSWORD DRIVEHUB_JWT_SECRET DRIVEHUB_PII_KEY RABBITMQ_PASSWORD NOTIFICATIONS_DB_PASSWORD; do
+for key in MYSQL_PASSWORD MYSQL_ROOT_PASSWORD DRIVEHUB_JWT_SECRET DRIVEHUB_PII_KEY RABBITMQ_PASSWORD NOTIFICATIONS_DB_PASSWORD GRAFANA_ADMIN_PASSWORD; do
   grep -q "^$key=." .env || { echo "Missing $key in .env (see .env.example)."; exit 1; }
 done
 docker info >/dev/null 2>&1 || { echo "Docker is not running: start Docker Desktop."; exit 1; }
+echo "image tags from $OVERLAY: backend=$BACKEND_TAG frontend=$FRONTEND_TAG notification-service=$NOTIFICATION_TAG"
 
-step "1/7 Cluster '$CLUSTER'"
+step "1/6 Cluster '$CLUSTER'"
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   echo "exists"
 else
@@ -49,16 +57,26 @@ else
 fi
 kubectl config use-context "kind-$CLUSTER" >/dev/null
 
-step "2/7 Platform: Gateway API CRDs + Traefik"
+step "2/6 Platform: Gateway API + Traefik, metrics-server, Prometheus + Grafana"
 kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml" >/dev/null
-helm repo add traefik https://traefik.github.io/charts >/dev/null 2>&1 || true
-helm repo update traefik >/dev/null
+for repo in "traefik https://traefik.github.io/charts" "metrics-server https://kubernetes-sigs.github.io/metrics-server/" \
+            "prometheus-community https://prometheus-community.github.io/helm-charts"; do
+  helm repo add $repo >/dev/null 2>&1 || true
+done
+helm repo update traefik metrics-server prometheus-community >/dev/null
 helm upgrade --install traefik traefik/traefik --version "$TRAEFIK_CHART_VERSION" \
   -n traefik --create-namespace -f k8s/platform/traefik-values.yaml --wait --timeout 10m >/dev/null
-echo "traefik $(helm -n traefik list -o json | python3 -c 'import sys,json; print(json.load(sys.stdin)[0]["status"])')"
+helm upgrade --install metrics-server metrics-server/metrics-server --version "$METRICS_SERVER_CHART_VERSION" \
+  -n kube-system -f k8s/platform/metrics-server-values.yaml --wait --timeout 10m >/dev/null
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n monitoring create secret generic grafana-admin --from-literal=admin-user=admin \
+  --from-literal=admin-password="$(grep '^GRAFANA_ADMIN_PASSWORD=' .env | cut -d= -f2-)" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack --version "$MONITORING_CHART_VERSION" \
+  -n monitoring -f k8s/platform/monitoring-values.yaml --wait --timeout 25m >/dev/null
+helm list -A --no-headers | awk '{printf "  %-15s %-12s %s\n", $1, $2, $8}'
 
 if [ "${SKIP_BUILD:-}" != "1" ]; then
-  step "3/7 Images: build and load into the kind nodes"
+  step "3/6 Images: build and load into the kind nodes"
   docker build -q -t "drivehub/backend:$BACKEND_TAG" backend
   docker build -q -t "drivehub/frontend:$FRONTEND_TAG" frontend
   docker build -q -t "drivehub/notification-service:$NOTIFICATION_TAG" notification-service
@@ -66,37 +84,43 @@ if [ "${SKIP_BUILD:-}" != "1" ]; then
     "drivehub/notification-service:$NOTIFICATION_TAG" --name "$CLUSTER"
   for image in "${UPSTREAM_IMAGES[@]}"; do load_upstream "$image"; done
 else
-  step "3/7 Images: skipped (SKIP_BUILD=1)"
+  step "3/6 Images: skipped (SKIP_BUILD=1)"
 fi
 
-step "4/7 Namespace + Secret (from .env)"
-kubectl apply -f k8s/app/00-namespace.yaml
-# --dry-run + apply = "create or update". The values never touch a file in the repo.
-kubectl -n drivehub create secret generic drivehub-secrets --from-env-file=.env --dry-run=client -o yaml | kubectl apply -f -
+step "4/6 Secrets for Kustomize"
+# Kustomize may only read files inside the overlay folder. Write one env file per Secret, each holding
+# only its own keys from the root .env (git-ignored, owner-only). See the overlay's secretGenerator.
+write_secret() {   # write_secret <file> <KEY>...
+  local file="$OVERLAY/secrets/$1"; shift
+  ( umask 077; : > "$file"; for key in "$@"; do grep "^$key=" .env >> "$file"; done )
+  echo "  $file: $*"
+}
+mkdir -p "$OVERLAY/secrets"; chmod 700 "$OVERLAY/secrets"
+rm -f "$OVERLAY/.env"   # Phase 4 first draft copied the whole .env here; no longer used
+write_secret mysql.env MYSQL_PASSWORD MYSQL_ROOT_PASSWORD
+write_secret rabbitmq.env RABBITMQ_PASSWORD
+write_secret backend.env DRIVEHUB_JWT_SECRET DRIVEHUB_PII_KEY
+write_secret notifications-db.env NOTIFICATIONS_DB_PASSWORD
 
-step "5/7 Data: MySQL, the notifications database, RabbitMQ"
-kubectl apply -f k8s/app/10-mysql.yaml -f k8s/app/15-rabbitmq.yaml
+step "5/6 Apply the app (kubectl apply -k $OVERLAY)"
+# A Job's pod spec is immutable, and its secret reference changes whenever the secret's hash does:
+# delete it so the apply re-creates and re-runs it (the SQL is idempotent).
+kubectl -n drivehub delete job notifications-db-init --ignore-not-found >/dev/null 2>&1 || true
+kubectl apply -k "$OVERLAY"
+
+step "6/6 Waiting for rollouts"
 kubectl -n drivehub rollout status statefulset/mysql --timeout=5m
-# A Job's pod spec can't be changed in place: delete and re-create it so it runs again (the SQL is idempotent).
-kubectl -n drivehub delete job notifications-db-init --ignore-not-found >/dev/null
-kubectl apply -f k8s/app/25-notifications-db.yaml
 kubectl -n drivehub wait --for=condition=complete job/notifications-db-init --timeout=3m
 kubectl -n drivehub rollout status statefulset/rabbitmq --timeout=5m
-
-step "6/7 Services: backend, notification-service, frontend, routes"
-kubectl apply -f k8s/app/20-backend.yaml -f k8s/app/30-frontend.yaml -f k8s/app/35-notification-service.yaml -f k8s/app/40-routes.yaml
-if [ "${SKIP_BUILD:-}" != "1" ]; then
-  # A rebuilt image under an unchanged tag doesn't change the Deployment spec, so Kubernetes wouldn't
-  # replace the pods by itself. A restart rolls them onto the freshly loaded image (zero downtime).
-  kubectl -n drivehub rollout restart deployment/backend deployment/frontend deployment/notification-service
-fi
-
-step "7/7 Waiting for rollouts"
 for d in backend notification-service frontend; do
   kubectl -n drivehub rollout status "deployment/$d" --timeout=5m
 done
 
 step "Done"
 kubectl -n drivehub get pods -o wide
-echo
-echo "Open http://localhost  (API: /api/v1/meta, docs: /swagger-ui.html, SMS inbox: /api/v1/notifications/dev/inbox)"
+cat <<EOF
+
+App:      http://localhost   (API /api/v1/meta, docs /swagger-ui.html, SMS inbox /api/v1/notifications/dev/inbox)
+Grafana:  kubectl -n monitoring port-forward svc/monitoring-grafana 3001:80    -> http://localhost:3001 (admin / GRAFANA_ADMIN_PASSWORD)
+Prometheus: kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090 -> http://localhost:9090
+EOF

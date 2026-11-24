@@ -4,6 +4,9 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
@@ -38,12 +41,18 @@ class SmsRequestListener {
 	private final JsonMapper json;
 	private final Clock clock;
 	private final SmsDispatcher dispatcher;
+	private final Counter received;
+	private final Counter duplicates;
+	private final Counter rejected;
 
-	SmsRequestListener(JdbcTemplate jdbc, JsonMapper json, Clock clock, SmsDispatcher dispatcher) {
+	SmsRequestListener(JdbcTemplate jdbc, JsonMapper json, Clock clock, SmsDispatcher dispatcher, MeterRegistry meters) {
 		this.jdbc = jdbc;
 		this.json = json;
 		this.clock = clock;
 		this.dispatcher = dispatcher;
+		this.received = Counter.builder("drivehub.sms.received").description("New sms.requested messages stored").register(meters);
+		this.duplicates = Counter.builder("drivehub.sms.duplicates").description("Redelivered or re-published messages ignored").register(meters);
+		this.rejected = Counter.builder("drivehub.sms.rejected").description("Invalid messages sent to the dead-letter queue").register(meters);
 	}
 
 	@RabbitListener(queues = RabbitTopology.QUEUE)
@@ -53,10 +62,12 @@ class SmsRequestListener {
 			request = json.readValue(message.getBody(), SmsRequest.class);
 		}
 		catch (JacksonException e) {
+			rejected.increment();
 			throw new AmqpRejectAndDontRequeueException("not a valid sms.requested message: " + e.getOriginalMessage());
 		}
 		String problem = request.problem();
 		if (problem != null) {
+			rejected.increment();
 			throw new AmqpRejectAndDontRequeueException("invalid sms.requested message: " + problem);
 		}
 
@@ -70,8 +81,10 @@ class SmsRequestListener {
 				Timestamp.from(now), Timestamp.from(now));
 		if (inserted == 0) {
 			log.info("Duplicate sms.requested {} ignored", request.messageId());
+			duplicates.increment();
 			return;
 		}
+		received.increment();
 		dispatcher.wakeUp();
 	}
 }

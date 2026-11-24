@@ -1,0 +1,37 @@
+# HorizontalPodAutoscaler: adds or removes frontend pods based on CPU, using metrics-server.
+#
+#   desired replicas = ceil(current replicas * current CPU / target CPU)
+#
+# CPU % is measured against the pod's CPU *request* (50m in 30-frontend.yaml): no request, no autoscaling.
+# The Deployment no longer sets `replicas:`. If both did, every `kubectl apply` would reset the count
+# to the YAML's number and fight the autoscaler.
+#
+# Why only the frontend? It's stateless and its CPU tracks load closely. The JVM services use a lot of
+# CPU while starting (JIT compilation), which a CPU-based autoscaler mistakes for load and answers
+# with more pods, which start and use CPU... Scale those on a better signal (requests/s, queue depth)
+# with KEDA or Prometheus Adapter later.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: frontend
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: frontend }
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: frontend
+  minReplicas: 2           # never fewer than 2: one node can fail
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0       # react to load at once
+    scaleDown:
+      stabilizationWindowSeconds: 120     # wait 2 min of low load before removing pods (default 5 min): avoids flapping

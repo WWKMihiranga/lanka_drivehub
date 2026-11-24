@@ -11,7 +11,8 @@ with no cloud account.
 | [backend/](backend/) | Spring Boot 4.1 API (Java 21, Spring Modulith, MySQL 8.4, Flyway) | [backend/README.md](backend/README.md) |
 | [frontend/](frontend/) | Next.js 16 web app (mock mode or API mode) | [frontend/README.md](frontend/README.md) |
 | [notification-service/](notification-service/) | Spring Boot 4.1 service that delivers SMS (RabbitMQ consumer, own DB) | [notification-service/README.md](notification-service/README.md) |
-| [k8s/](k8s/) | Kubernetes manifests, cluster config, `up.sh` / `down.sh` | [k8s/README.md](k8s/README.md) |
+| [k8s/](k8s/) | Kustomize base + overlay, platform Helm values, cluster config, `up.sh` / `down.sh` | [k8s/README.md](k8s/README.md) |
+| [.github/workflows/](.github/workflows/) | CI: tests, manifest validation, image builds | [ci.yml](.github/workflows/ci.yml) |
 | [docs/](docs/) | Design notes | [docs/phase3-design.md](docs/phase3-design.md) |
 
 ## Roadmap
@@ -24,8 +25,8 @@ Each phase changes **one** thing, so when something breaks we know which change 
 | 1. Docker | Container images for backend and frontend; whole stack in Docker Compose | Done |
 | 2. Kubernetes (monolith) | Same stack on a local [kind](https://kind.sigs.k8s.io/) cluster: Deployments, Services, ConfigMaps, Secrets, MySQL StatefulSet, probes, Gateway API (Traefik). See [k8s/README.md](k8s/README.md) | Done |
 | 3. Microservices | Strangler-fig extraction of **notification-service** (RabbitMQ, transactional outbox, its own database). Identity stays in the core and the Gateway API is our API gateway: see [docs/phase3-design.md](docs/phase3-design.md) | Done |
-| 4. Operations | Kustomize/Helm, autoscaling, Prometheus + Grafana, CI that builds images | Next |
-| 5. Cloud | The same workloads on AWS EKS | Later |
+| 4. Operations | Kustomize (base + overlay, generated config/secrets), Prometheus + Grafana with app metrics and alerts, frontend autoscaling, CI pipeline. See [k8s/README.md](k8s/README.md#observability-metrics-dashboards-alerts) | Done |
+| 5. Cloud | The same workloads on AWS EKS: an `overlays/aws`, a registry (ECR), managed MySQL (RDS), CI that deploys | Next |
 
 **Why only one service so far?** The backend has 14 modules, but they are tightly linked:
 `enrolment` uses 8 other modules, `portal` uses 11, and their tables reference each other with
@@ -43,7 +44,7 @@ only parts with an **asynchronous** boundary. SMS delivery has one (the outbox);
 | Node.js + pnpm | Node 20.9+ (24 used), pnpm 10 | Phase 0 |
 | kubectl | 1.36 | Phase 2 |
 | kind | 0.33 (Kubernetes 1.37 nodes) | Phase 2 |
-| Helm | 4.3 | Phase 2 (installs Traefik) |
+| Helm | 4.3 | Phase 2 (Traefik); Phase 4 (metrics-server, kube-prometheus-stack) |
 
 ## Run the baseline (Phase 0)
 
@@ -120,6 +121,18 @@ k8s/down.sh        # delete the cluster (and its data)
 
 Details, debugging guide and exercises: [k8s/README.md](k8s/README.md).
 
+## CI (Phase 4)
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every push and pull request once the repo is on
+GitHub: backend and notification-service tests (with Testcontainers), frontend lint/typecheck/test/build,
+Kustomize render + schema validation of every manifest (kubeconform), then the three image builds. Nothing is
+pushed or deployed yet (Phase 5). The manifest-validation step was run locally (23/23 valid); the workflow as a
+whole runs for the first time when you push.
+
+`frontend/.github/workflows/deploy-pages.yml` (GitHub Pages demo) is ignored by GitHub in this layout:
+workflows only run from the root `.github/workflows/`. Move it there (and set its working directory to
+`frontend`) if you want the static demo published.
+
 ### Ports on this machine
 
 | Port | Used by |
@@ -152,6 +165,11 @@ Problems we hit, and how to fix them if they come back.
 | After switching `DRIVEHUB_NOTIFICATIONS_DELIVERY`, a message went out the "old" way | During a rolling update old and new pods run side by side, and both poll the outbox | Expected and safe (SKIP LOCKED: exactly one sends it). Use `strategy: Recreate` when an overlap is not acceptable |
 | `kubectl logs deploy/backend` shows nothing for a request you just made | With a pod terminating, `deploy/...` may pick the old pod (`Found 2 pods, using ...`) | `kubectl get pods`, then `kubectl logs <the new pod>`; or `kubectl logs -l app.kubernetes.io/name=backend --prefix` |
 | notification-service rejects every message to the DLQ | The core's message doesn't match the contract (field renamed?) | `rabbitmqctl list_queues`, inspect the DLQ in the management UI, compare with docs/phase3-design.md section 4 |
+| Grafana restarts every few minutes, one pod uses ~9 CPU cores | Without a volume, each start re-creates its internal DB (slow migrations); the liveness probe killed it first, and it started over | `monitoring-values.yaml`: `persistence.enabled: true` and a more lenient `livenessProbe` |
+| `helm upgrade --install ... --wait` fails with `Progress deadline exceeded` | Images still downloading (slow line); Kubernetes keeps going, Helm stopped waiting | `kubectl get events` on the pod; when it's Running, re-run the same `helm upgrade` to mark the release deployed |
+| Changing one value in `.env` restarted MySQL and RabbitMQ | One Secret for everything: a new hash re-rolls every pod that references it | One Secret per purpose (k8s/overlays/local/kustomization.yaml) |
+| Home page returned 500 for most visitors under load; backend logged `429` | Server-side rendering calls the API from the frontend pod: every visitor shared that pod's rate-limit budget | `frontend/src/lib/data/public.ts` forwards the visitor's `X-Forwarded-For` (frontend 0.2.0) |
+| `kubectl apply` says `configured` for a resource you didn't change | Only its last-applied annotation was rewritten | `kubectl diff -k k8s/overlays/local` shows real changes; check pod ages before worrying |
 | Pods stuck in `ImagePullBackOff` on kind | Image was never loaded into the nodes | `k8s/up.sh` (or `kind load docker-image ... --name drivehub`) |
 | Changed code, rebuilt, but the cluster still runs the old version | Same tag (`0.1.0`), so the Deployment spec didn't change and the pods weren't replaced | `kubectl -n drivehub rollout restart deployment/backend` (`k8s/up.sh` does this). Proper fix: a new tag per build (Phase 4) |
 | http://localhost answers `404 page not found` (plain text) | That's Traefik with no matching route: HTTPRoute missing or not accepted | `kubectl -n drivehub get httproute drivehub -o yaml`, check `status` |

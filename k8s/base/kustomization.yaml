@@ -1,0 +1,38 @@
+# Base: what every environment shares. No image tags, no secrets, nothing specific to kind.
+# Not applied directly: an overlay (k8s/overlays/<env>) builds on it.
+#   kubectl kustomize k8s/overlays/local     # print the final YAML
+#   kubectl apply -k k8s/overlays/local      # apply it
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs: { app.kubernetes.io/part-of: drivehub }
+
+resources:
+  - 00-namespace.yaml
+  - 10-mysql.yaml
+  - 15-rabbitmq.yaml
+  - 20-backend.yaml
+  - 25-notifications-db.yaml
+  - 30-frontend.yaml
+  - 35-notification-service.yaml
+  - 40-routes.yaml
+  - 50-monitoring.yaml
+  - 60-autoscaling.yaml
+
+# Generated ConfigMaps get a content hash in their name (backend-config-7f8k2...), and Kustomize rewrites
+# every reference to them. Change a value -> new name -> the pod template changes -> automatic rolling update.
+configMapGenerator:
+  - name: backend-config
+    envs: [config/backend.env]
+  - name: notification-service-config
+    envs: [config/notification-service.env]
+  - name: rabbitmq-config
+    files: [10-drivehub.conf=config/rabbitmq.conf]
+  # Grafana dashboard as code: the Grafana sidecar loads ConfigMaps with this label.
+  # No hash suffix here: old copies would linger as duplicate dashboards.
+  - name: grafana-dashboard-drivehub
+    files: [dashboards/drivehub.json]
+    options:
+      disableNameSuffixHash: true
+      labels: { grafana_dashboard: "1" }

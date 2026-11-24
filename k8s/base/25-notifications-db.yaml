@@ -29,9 +29,9 @@ spec:
           image: mysql:8.4                 # only for its mysql client
           env:
             - name: MYSQL_PWD              # read by the mysql client, so the password isn't on the command line
-              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: MYSQL_ROOT_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: mysql-credentials, key: MYSQL_ROOT_PASSWORD } }
             - name: SVC_PASSWORD
-              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: NOTIFICATIONS_DB_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: notifications-db-credentials, key: NOTIFICATIONS_DB_PASSWORD } }
           command:
             - sh
             - -c

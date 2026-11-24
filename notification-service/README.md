@@ -19,11 +19,14 @@ Delivers the SMS that the DriveHub core asks for. The first service extracted fr
 
 ```bash
 ./mvnw verify                                        # needs Docker: real MySQL + RabbitMQ via Testcontainers
-docker build -t drivehub/notification-service:0.1.0 .
+docker build -t drivehub/notification-service:0.2.0 .   # tag: see k8s/overlays/local/kustomization.yaml
 ```
 
 Tests cover delivery, duplicate messages (stored and sent once), sign-in codes blanked after sending,
-and invalid messages ending up in the dead-letter queue.
+invalid messages ending up in the dead-letter queue, and the metric counters.
+
+Metrics at `/actuator/prometheus` (Phase 4): `drivehub_sms_received_total`, `_delivered_total`,
+`_retried_total`, `_failed_total`, `_duplicates_total`, `_rejected_total`, and the gauge `drivehub_sms_queued`.
 
 ## Configuration (environment variables)
 
@@ -34,5 +37,5 @@ and invalid messages ending up in the dead-letter queue.
 | `SPRING_RABBITMQ_HOST` / `_USERNAME` / `_PASSWORD` | `rabbitmq` / `drivehub` / from the Secret |
 | `SPRING_PROFILES_ACTIVE` | `demo`: dev inbox on, sign-in codes kept visible |
 
-It runs in Kubernetes only (`k8s/app/35-notification-service.yaml`); the Docker Compose stack still
+It runs in Kubernetes only (`k8s/base/35-notification-service.yaml`); the Docker Compose stack still
 uses the core's built-in sender (`drivehub.notifications.delivery=local`).

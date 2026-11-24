@@ -12,6 +12,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import jakarta.annotation.PreDestroy;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,6 +29,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * the core's OutboxDispatcher with the same rules: rows are claimed with {@code FOR UPDATE SKIP LOCKED}
  * (several pods never send the same row), a failed send is retried after 1, 5 and 25 minutes, then
  * marked {@code failed}, and sign-in codes are blanked once sent unless {@code keep-sent-codes}.
+ * <p>
+ * Metrics: {@code drivehub_sms_delivered_total}, {@code drivehub_sms_retried_total},
+ * {@code drivehub_sms_failed_total} (gave up) and {@code drivehub_sms_queued} (waiting in our table).
  */
 @Component
 class SmsDispatcher {
@@ -49,14 +56,24 @@ class SmsDispatcher {
 		return t;
 	});
 	private final AtomicBoolean wakeQueued = new AtomicBoolean();
+	private final Counter delivered;
+	private final Counter retried;
+	private final Counter failed;
 
-	SmsDispatcher(JdbcTemplate jdbc, TransactionTemplate tx, SmsGateway gateway, Clock clock,
+	SmsDispatcher(JdbcTemplate jdbc, TransactionTemplate tx, SmsGateway gateway, Clock clock, MeterRegistry meters,
 			@Value("${drivehub.notifications.keep-sent-codes:false}") boolean keepSentCodes) {
 		this.jdbc = jdbc;
 		this.tx = tx;
 		this.gateway = gateway;
 		this.clock = clock;
 		this.keepSentCodes = keepSentCodes;
+		this.delivered = Counter.builder("drivehub.sms.delivered").description("SMS handed to the provider").register(meters);
+		this.retried = Counter.builder("drivehub.sms.retried").description("Failed sends that will be retried").register(meters);
+		this.failed = Counter.builder("drivehub.sms.failed").description("SMS given up after the last attempt").register(meters);
+		Gauge.builder("drivehub.sms.queued", jdbc,
+				j -> j.queryForObject("SELECT COUNT(*) FROM sms_message WHERE status = 'queued'", Long.class))
+			.description("SMS waiting for delivery or a retry (same value on every pod: use max())")
+			.register(meters);
 	}
 
 	/** Coalesces wake-ups: at most one extra pass waits behind the running one. */
@@ -114,6 +131,7 @@ class SmsDispatcher {
 					jdbc.update("UPDATE sms_message SET text = ? WHERE message_id = ?", r.text().replaceAll("\\d{4,8}", "••••••"), r.id());
 				}
 				sent++;
+				delivered.increment();
 			}
 			catch (Exception e) {
 				String error = String.valueOf(e.getMessage());
@@ -121,11 +139,13 @@ class SmsDispatcher {
 				if (attempts >= MAX_ATTEMPTS) {
 					jdbc.update("UPDATE sms_message SET status = 'failed', attempts = ?, last_error = ? WHERE message_id = ?", attempts, error, r.id());
 					log.warn("SMS to {} failed for good: {}", r.phone(), error);
+					failed.increment();
 				}
 				else {
 					Duration wait = Duration.ofMinutes((long) Math.pow(5, attempts - 1));
 					jdbc.update("UPDATE sms_message SET attempts = ?, last_error = ?, send_after = ? WHERE message_id = ?", attempts, error,
 							Timestamp.from(now.plus(wait)), r.id());
+					retried.increment();
 				}
 			}
 		}

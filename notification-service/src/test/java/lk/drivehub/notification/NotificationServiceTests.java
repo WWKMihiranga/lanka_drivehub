@@ -8,6 +8,8 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.function.Supplier;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
@@ -52,18 +54,28 @@ class NotificationServiceTests {
 	RabbitTemplate rabbit;
 	@Autowired
 	JdbcTemplate jdbc;
+	@Autowired
+	MeterRegistry meters;
+
+	private double count(String name) {
+		var c = meters.find(name).counter();
+		return c == null ? 0 : c.count();
+	}
 
 	@Test
 	void requestIsStoredAndDelivered() {
+		double deliveredBefore = count("drivehub.sms.delivered");
 		String id = UUID.randomUUID().toString();
 		publish(id, request(id, "+94770000301", "Receipt T-1: Rs 1,500 received. Thank you.", "payment.receipt"));
 
 		assertThat(eventually(() -> status(id), "sent")).isEqualTo("sent");
 		assertThat(jdbc.queryForObject("SELECT attempts FROM sms_message WHERE message_id = ?", Integer.class, id)).isEqualTo(1);
+		assertThat(count("drivehub.sms.delivered")).as("delivered counter").isGreaterThan(deliveredBefore);
 	}
 
 	@Test
 	void sameMessagePublishedTwiceIsStoredOnce() throws InterruptedException {
+		double duplicatesBefore = count("drivehub.sms.duplicates");
 		String id = UUID.randomUUID().toString();
 		String body = request(id, "+94770000302", "Lesson booked for tomorrow 09:00.", "lesson.booked");
 		publish(id, body);
@@ -74,6 +86,7 @@ class NotificationServiceTests {
 		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sms_message WHERE message_id = ?", Integer.class, id)).isEqualTo(1);
 		assertThat(jdbc.queryForObject("SELECT attempts FROM sms_message WHERE message_id = ?", Integer.class, id))
 			.as("delivered once, not twice").isEqualTo(1);
+		assertThat(count("drivehub.sms.duplicates")).as("duplicate counter").isEqualTo(duplicatesBefore + 1);
 	}
 
 	@Test
@@ -96,6 +109,7 @@ class NotificationServiceTests {
 		assertThat(first).as("first dead letter").isNotNull();
 		assertThat(second).as("second dead letter").isNotNull();
 		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sms_message WHERE message_id = ?", Integer.class, noPhone)).isZero();
+		assertThat(count("drivehub.sms.rejected")).as("rejected counter").isGreaterThanOrEqualTo(2);
 	}
 
 	private void publish(String messageId, String json) {

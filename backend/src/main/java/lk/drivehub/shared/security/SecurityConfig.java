@@ -50,6 +50,8 @@ class SecurityConfig {
 				.requestMatchers("/api/v1/auth/otp/**", "/api/v1/auth/password", "/api/v1/auth/refresh", "/api/v1/auth/logout",
 						"/api/v1/auth/demo-accounts").permitAll()
 				.requestMatchers("/actuator/health/**", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+				// Metrics for Prometheus. Not reachable from outside: the gateway never routes /actuator (k8s/base/40-routes.yaml).
+				.requestMatchers("/actuator/prometheus").permitAll()
 				.requestMatchers("/error").permitAll()
 				// Local dev tools (SMS inbox, run a job now). The controllers only exist when drivehub.dev-tools=true.
 				.requestMatchers("/api/v1/dev/**").permitAll()

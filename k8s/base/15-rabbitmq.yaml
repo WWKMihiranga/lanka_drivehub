@@ -7,20 +7,6 @@
 #   kubectl -n drivehub port-forward svc/rabbitmq 15672   ->  http://localhost:15672  (user drivehub, RABBITMQ_PASSWORD from .env)
 ---
 apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: rabbitmq-config
-  namespace: drivehub
-  labels: { app.kubernetes.io/name: rabbitmq, app.kubernetes.io/part-of: drivehub }
-data:
-  # Loaded from /etc/rabbitmq/conf.d/. RabbitMQ blocks publishers when memory passes the watermark;
-  # an absolute value below the container limit keeps it from being OOM-killed first.
-  10-drivehub.conf: |
-    vm_memory_high_watermark.absolute = 300MiB
-    disk_free_limit.absolute = 200MB
-    loopback_users = none
----
-apiVersion: v1
 kind: Service
 metadata:
   name: rabbitmq
@@ -31,6 +17,7 @@ spec:
   ports:
     - { name: amqp, port: 5672, targetPort: amqp }
     - { name: management, port: 15672, targetPort: management }
+    - { name: prometheus, port: 15692, targetPort: prometheus }   # rabbitmq_prometheus plugin (on by default)
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -61,10 +48,11 @@ spec:
           env:
             - { name: RABBITMQ_DEFAULT_USER, value: drivehub }
             - name: RABBITMQ_DEFAULT_PASS
-              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: RABBITMQ_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: rabbitmq-credentials, key: RABBITMQ_PASSWORD } }
           ports:
             - { name: amqp, containerPort: 5672 }
             - { name: management, containerPort: 15672 }
+            - { name: prometheus, containerPort: 15692 }
           startupProbe:
             exec: { command: ["rabbitmq-diagnostics", "-q", "ping"] }
             periodSeconds: 5

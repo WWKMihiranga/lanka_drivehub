@@ -31,7 +31,10 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus   # /actuator/prometheus: scraped by Prometheus inside the cluster
+  metrics:
+    tags:
+      application: ${spring.application.name}
   endpoint:
     health:
       probes:
