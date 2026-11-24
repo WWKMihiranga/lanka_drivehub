@@ -5,7 +5,7 @@
 #   2. build   - next build -> .next/standalone (server.js + only the files it needs)
 #   3. runtime - plain Node + the standalone output; no pnpm, no source, no dev dependencies
 #
-# Build:  docker build -t drivehub/frontend:dev --build-arg NEXT_PUBLIC_API_URL=http://localhost:8080/api/v1 .
+# Build:  docker build -t drivehub/frontend:0.1.0 .   (compose.yaml builds its own :dev with a different API URL)
 #
 # NEXT_PUBLIC_API_URL is the API address the BROWSER calls. Next.js copies it into the JavaScript
 # bundle at build time, so it is a build argument: changing it means rebuilding the image.
@@ -34,7 +34,10 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 FROM base AS build
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ARG NEXT_PUBLIC_API_URL=http://localhost:8080/api/v1
+# Default: relative, so the browser calls the API on whatever host served the page. Works wherever a
+# gateway serves the site and /api on one origin (Kubernetes). compose.yaml overrides it with
+# http://localhost:8080/api/v1 because there the API is on a different port.
+ARG NEXT_PUBLIC_API_URL=/api/v1
 ENV NEXT_PUBLIC_DATA_SOURCE=api \
     NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
     NEXT_OUTPUT=standalone

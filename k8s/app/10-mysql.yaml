@@ -1,0 +1,99 @@
+# MySQL as a StatefulSet. Why not a Deployment?
+#   - stable identity: the pod is always "mysql-0" (a Deployment gives random names like mysql-7d9f...)
+#   - its own disk: volumeClaimTemplates creates PersistentVolumeClaim "data-mysql-0", which stays
+#     bound to mysql-0 across restarts, rescheduling and even `kubectl delete pod`
+#   - ordered start/stop, which matters once there are replicas
+# In real production you would usually use a managed database (AWS RDS in Phase 5) or an operator.
+---
+# Headless Service (clusterIP: None): no virtual IP or load balancing; DNS "mysql" returns the pod's
+# own IP, and "mysql-0.mysql" always names that exact pod. The normal pairing for a StatefulSet.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: mysql, app.kubernetes.io/part-of: drivehub }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/name: mysql }
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: mysql, app.kubernetes.io/part-of: drivehub }
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: mysql }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: mysql, app.kubernetes.io/part-of: drivehub }
+    spec:
+      # The official image starts as root and then switches to the "mysql" user (UID 999). The restricted
+      # namespace forbids root, so we start it as 999 directly; fsGroup makes the volume writable for it.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 60     # give InnoDB time to flush and shut down cleanly
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          args:
+            - --character-set-server=utf8mb4
+            - --collation-server=utf8mb4_0900_ai_ci
+            - --default-time-zone=+00:00
+          env:
+            - { name: MYSQL_DATABASE, value: drivehub }
+            - { name: MYSQL_USER, value: drivehub_app }
+            - { name: TZ, value: UTC }
+            # Secret values are referenced, never written here. The Secret is created from the root .env file.
+            - name: MYSQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: MYSQL_PASSWORD } }
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: MYSQL_ROOT_PASSWORD } }
+          ports:
+            - { name: mysql, containerPort: 3306 }
+          # Three probes, three questions:
+          #   startup:   "has it finished starting?"  (first start initialises the data dir: can take a minute)
+          #   readiness: "may it receive traffic now?" (no -> removed from the Service, not restarted)
+          #   liveness:  "is it stuck?"               (no -> container is restarted)
+          startupProbe:
+            exec: { command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 --silent"] }
+            periodSeconds: 5
+            failureThreshold: 60                  # up to 5 minutes
+          readinessProbe:
+            exec: { command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 --silent"] }
+            periodSeconds: 5
+          livenessProbe:
+            exec: { command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 --silent"] }
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }   # what the scheduler reserves on a node
+            limits: { memory: 1Gi }                  # above this the container is OOM-killed
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/mysql }
+  # One PersistentVolumeClaim per pod, created from this template. kind's "standard" StorageClass
+  # (local-path) provisions a folder on the node. On EKS this would be an EBS volume (gp3).
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels: { app.kubernetes.io/name: mysql }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: standard
+        resources:
+          requests: { storage: 2Gi }

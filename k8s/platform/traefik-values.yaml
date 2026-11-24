@@ -1,0 +1,46 @@
+# Helm values for Traefik, the cluster's entry point (Gateway API controller).
+# Only the settings we change; everything else is the chart default (`helm show values traefik/traefik`).
+#
+# Install (see k8s/README.md):
+#   kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml
+#   helm upgrade --install traefik traefik/traefik --version 42.4.2 -n traefik --create-namespace -f k8s/platform/traefik-values.yaml
+#
+# Why Gateway API, not Ingress: the Ingress API is frozen, and the most common controller for it
+# (ingress-nginx) was retired in March 2026. Gateway API is its successor and is what EKS supports too.
+
+providers:
+  kubernetesGateway:
+    enabled: true          # read Gateway / HTTPRoute resources
+  kubernetesIngress:
+    enabled: false         # we don't use the old Ingress API
+
+# The chart creates GatewayClass "traefik" and one shared Gateway "traefik-gateway" in namespace traefik.
+# Split of responsibilities (the usual setup in companies):
+#   platform team -> owns the Gateway (ports, TLS, which namespaces may attach)
+#   app teams     -> own HTTPRoutes in their own namespace (which paths go to which Service)
+gateway:
+  enabled: true
+  listeners:
+    web:
+      port: 8000           # must equal ports.web.port below (Traefik's container port)
+      protocol: HTTP
+      namespacePolicy:
+        from: All          # HTTPRoutes from any namespace may attach (default: only the traefik namespace)
+
+ports:
+  web:
+    nodePort: 30080        # fixed, because k8s/kind-config.yaml forwards localhost:80 to it
+  websecure:
+    expose:
+      default: false       # no HTTPS yet (needs certificates); comes later
+
+service:
+  spec:
+    type: NodePort         # kind has no cloud load balancer. On EKS this becomes LoadBalancer.
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

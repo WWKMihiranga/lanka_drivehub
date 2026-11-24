@@ -70,7 +70,10 @@ export async function apiDownload(path: string): Promise<{ blob: Blob; filename:
 }
 
 async function request<T>(path: string, { query, revalidate, auth, ...init }: ApiInit): Promise<T> {
-  const url = new URL(base() + path);
+  // In the browser a relative base (NEXT_PUBLIC_API_URL=/api/v1, when one host serves both the site
+  // and the API, as behind the Kubernetes gateway) resolves against the page's own origin.
+  // An absolute base ignores the second argument. On the server, base() must be absolute (API_URL).
+  const url = new URL(base() + path, typeof window === "undefined" ? undefined : window.location.href);
   for (const [k, v] of Object.entries(query ?? {})) if (v) url.searchParams.set(k, v);
   let res: Response;
   try {

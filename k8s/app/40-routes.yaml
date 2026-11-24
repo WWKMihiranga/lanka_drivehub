@@ -1,0 +1,33 @@
+# HTTPRoute: which URL paths go to which Service. It attaches to the shared Gateway that the platform
+# (Traefik's Helm chart) owns in namespace "traefik", listener "web" (http://localhost).
+#
+#   http://localhost/api/...         -> backend:8080
+#   http://localhost/swagger-ui...   -> backend:8080   (API docs)
+#   http://localhost/v3/api-docs     -> backend:8080
+#   http://localhost/anything-else   -> frontend:3000
+#
+# The most specific match wins, so "/" only gets what the other rules don't.
+# /actuator is NOT routed: health and internals stay inside the cluster (probes call the pods directly).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: drivehub
+  namespace: drivehub
+  labels: { app.kubernetes.io/part-of: drivehub }
+spec:
+  parentRefs:
+    - name: traefik-gateway
+      namespace: traefik
+      sectionName: web
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api }
+        - path: { type: PathPrefix, value: /swagger-ui }
+        - path: { type: Exact, value: /swagger-ui.html }
+        - path: { type: PathPrefix, value: /v3/api-docs }
+      backendRefs:
+        - { name: backend, port: 8080 }
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - { name: frontend, port: 3000 }

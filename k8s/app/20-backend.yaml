@@ -1,0 +1,115 @@
+# Backend API: ConfigMap (settings) + Deployment (pods) + Service (stable address).
+---
+# Non-secret settings as environment variables. Change one, then restart the pods to pick it up:
+#   kubectl -n drivehub rollout restart deployment/backend
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: backend, app.kubernetes.io/part-of: drivehub }
+data:
+  SPRING_PROFILES_ACTIVE: demo
+  # "mysql" is the Service name. Pods in the same namespace resolve it through cluster DNS
+  # (full name: mysql.drivehub.svc.cluster.local).
+  SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/drivehub?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+  SPRING_DATASOURCE_USERNAME: drivehub_app
+  # Every request now arrives from the Traefik pod. Trust the X-Forwarded-For header Traefik adds,
+  # so the rate limiter counts real clients instead of putting everyone in one bucket.
+  DRIVEHUB_RATELIMIT_TRUSTFORWARDEDFOR: "true"
+  # No CORS setting: the gateway serves the site and /api from one origin (http://localhost), so the
+  # browser never makes a cross-origin call.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: backend, app.kubernetes.io/part-of: drivehub }
+spec:
+  # 1 on purpose for now: on an EMPTY database, two pods starting together would both run the demo
+  # seeder and collide. Once the data exists, scaling is safe (jobs use MySQL locks, the SMS outbox uses
+  # SKIP LOCKED):  kubectl -n drivehub scale deployment/backend --replicas=2
+  replicas: 1
+  revisionHistoryLimit: 5            # old ReplicaSets kept for `kubectl rollout undo`
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1                    # start the new pod first...
+      maxUnavailable: 0              # ...and stop the old one only once the new one is Ready: no downtime
+  selector:
+    matchLabels: { app.kubernetes.io/name: backend }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: backend, app.kubernetes.io/part-of: drivehub }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001             # the numeric UID from backend/Dockerfile
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      # Shutdown order: pod marked Terminating -> removed from Service endpoints (takes a moment to reach
+      # every node) -> preStop sleep -> SIGTERM -> Spring finishes in-flight requests (server.shutdown=graceful).
+      # Without the sleep, a few requests can still be routed to a pod that already stopped listening.
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: backend
+          image: drivehub/backend:0.1.0
+          imagePullPolicy: IfNotPresent      # use the image `kind load` put on the node; never pull
+          envFrom:
+            - configMapRef: { name: backend-config }
+          env:
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: MYSQL_PASSWORD } }
+            - name: DRIVEHUB_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: DRIVEHUB_JWT_SECRET } }
+            - name: DRIVEHUB_PII_KEY
+              valueFrom: { secretKeyRef: { name: drivehub-secrets, key: DRIVEHUB_PII_KEY } }
+          ports:
+            - { name: http, containerPort: 8080 }
+          # Spring Boot's Actuator has endpoints made for these probes (management.endpoint.health.probes):
+          #   liveness  = the app itself is OK (does NOT check the DB: a DB outage must not restart every pod)
+          #   readiness = it can serve requests now (includes the DB)
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 36              # up to 3 min for Flyway + seeding on first start
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
+          resources:
+            requests: { cpu: 250m, memory: 768Mi }
+            # Memory limit only. The JVM sizes its heap from it (75% -> 768 MB). No CPU limit: CPU limits
+            # throttle Java badly (startup, GC) and requests already guarantee a fair share.
+            limits: { memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true      # the image can't be modified at runtime...
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }  # ...except /tmp, which Tomcat needs
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+# A stable name and virtual IP in front of the pods. Pods come and go (new IPs every time);
+# "backend:8080" always reaches whichever pods are currently Ready.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: backend, app.kubernetes.io/part-of: drivehub }
+spec:
+  type: ClusterIP                    # reachable inside the cluster only; the outside world comes in via the Gateway
+  selector: { app.kubernetes.io/name: backend }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

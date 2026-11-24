@@ -19,8 +19,8 @@ Each phase changes **one** thing, so when something breaks we know which change 
 |---|---|---|
 | 0. Baseline | Run the monolith, frontend and all tests unchanged on this Mac | Done |
 | 1. Docker | Container images for backend and frontend; whole stack in Docker Compose | Done |
-| 2. Kubernetes (monolith) | Same stack on a local [kind](https://kind.sigs.k8s.io/) cluster: Deployments, Services, ConfigMaps, Secrets, MySQL StatefulSet, probes, Ingress | Next |
-| 3. Microservices | Strangler-fig extraction: API gateway, notification-service (RabbitMQ events), identity-service; the rest stays as core-service; a database per service | Planned |
+| 2. Kubernetes (monolith) | Same stack on a local [kind](https://kind.sigs.k8s.io/) cluster: Deployments, Services, ConfigMaps, Secrets, MySQL StatefulSet, probes, Gateway API (Traefik). See [k8s/README.md](k8s/README.md) | Done |
+| 3. Microservices | Strangler-fig extraction: API gateway, notification-service (RabbitMQ events), identity-service; the rest stays as core-service; a database per service | Next |
 | 4. Operations | Kustomize/Helm, autoscaling, Prometheus + Grafana, CI that builds images | Planned |
 | 5. Cloud | The same workloads on AWS EKS | Later |
 
@@ -38,7 +38,8 @@ only the parts with clean boundaries.
 | JDK | 21 | Phase 0 |
 | Node.js + pnpm | Node 20.9+ (24 used), pnpm 10 | Phase 0 |
 | kubectl | 1.36 | Phase 2 |
-| kind | latest | Phase 2 |
+| kind | 0.33 (Kubernetes 1.37 nodes) | Phase 2 |
+| Helm | 4.3 | Phase 2 (installs Traefik) |
 
 ## Run the baseline (Phase 0)
 
@@ -101,8 +102,19 @@ Configuration follows one rule: **the image is the same everywhere; the environm
 Secrets (DB password, JWT secret, NIC key) come from `.env` as environment variables; the `demo`
 Spring profile ([application-demo.yml](backend/src/main/resources/application-demo.yml)) holds
 the non-secret demo settings. The one exception is the frontend's `NEXT_PUBLIC_API_URL`, which
-Next.js bakes into the browser bundle at build time (a build arg); Phase 2 removes it by serving
-the frontend and the API from one address.
+Next.js bakes into the browser bundle at build time (a build arg). Its default is the relative
+`/api/v1`, which works wherever one address serves both the site and the API (Kubernetes, Phase 2).
+Compose overrides it with `http://localhost:8080/api/v1`, because there the API is on another port.
+
+## Run it on Kubernetes (Phase 2)
+
+```bash
+k8s/up.sh          # kind cluster + Traefik + MySQL + backend + frontend
+open http://localhost
+k8s/down.sh        # delete the cluster (and its data)
+```
+
+Details, debugging guide and exercises: [k8s/README.md](k8s/README.md).
 
 ### Ports on this machine
 
@@ -130,6 +142,11 @@ Problems we hit, and how to fix them if they come back.
 | `required variable ... is missing a value` from `docker compose` | `.env` missing or incomplete | `cp .env.example .env` and fill it in |
 | Backend container `unhealthy` | Usually it can't reach MySQL, or a secret is invalid (JWT < 32 bytes, NIC key not 32 bytes base64) | `docker compose logs backend`, look for the first `ERROR` / `Caused by` |
 | Port 8080 or 3000 already in use | The other setup (`./mvnw spring-boot:run`, `pnpm dev`) is still running | Stop it, or `lsof -nP -iTCP:8080 -sTCP:LISTEN` to find it |
+| `kind load docker-image mysql:8.4` fails: `content digest ... not found` | Multi-platform image; Docker Desktop has only this Mac's platform locally, and kind imports all | `docker save --platform linux/arm64 mysql:8.4 -o m.tar && kind load image-archive m.tar --name drivehub` (`k8s/up.sh` does this) |
+| `next build` fails: `TypeError: Invalid URL` with input `/api/v1/...` | Server-side code got the relative browser URL; a server has no page to resolve it against | `SERVER_API_URL` in `frontend/src/lib/data/config.ts` now falls back to an absolute URL |
+| Pods stuck in `ImagePullBackOff` on kind | Image was never loaded into the nodes | `k8s/up.sh` (or `kind load docker-image ... --name drivehub`) |
+| Changed code, rebuilt, but the cluster still runs the old version | Same tag (`0.1.0`), so the Deployment spec didn't change and the pods weren't replaced | `kubectl -n drivehub rollout restart deployment/backend` (`k8s/up.sh` does this). Proper fix: a new tag per build (Phase 4) |
+| http://localhost answers `404 page not found` (plain text) | That's Traefik with no matching route: HTTPRoute missing or not accepted | `kubectl -n drivehub get httproute drivehub -o yaml`, check `status` |
 
 ## Notes
 

@@ -1,0 +1,82 @@
+# Frontend (Next.js server): Deployment + Service. Stateless, so it runs 2 replicas from the start.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: frontend, app.kubernetes.io/part-of: drivehub }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: frontend }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: frontend, app.kubernetes.io/part-of: drivehub }
+    spec:
+      # Prefer putting the two replicas on different nodes, so losing one node doesn't take the site down.
+      # "ScheduleAnyway" = a preference, not a rule (with one healthy node both still run).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: frontend }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001                       # makes the emptyDir below writable for UID 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: frontend
+          image: drivehub/frontend:0.1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            # Server-side rendering calls the API inside the cluster, straight to the backend Service
+            # (it doesn't go out through the gateway and back in).
+            - { name: API_URL, value: "http://backend:8080/api/v1" }
+          ports:
+            - { name: http, containerPort: 3000 }
+          # Probe a STATIC file, not "/". The home page calls the backend; if probes used it, a backend
+          # outage would fail the frontend's liveness probe and Kubernetes would restart healthy frontend
+          # pods for nothing (a cascading failure). Probes should test this container only.
+          readinessProbe:
+            httpGet: { path: /favicon.ico, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /favicon.ico, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: next-cache, mountPath: /app/.next/cache }   # Next.js writes its render cache here
+      volumes:
+        - name: next-cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: drivehub
+  labels: { app.kubernetes.io/name: frontend, app.kubernetes.io/part-of: drivehub }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: frontend }
+  ports:
+    - { name: http, port: 3000, targetPort: http }

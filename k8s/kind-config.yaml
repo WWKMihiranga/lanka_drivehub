@@ -1,0 +1,23 @@
+# Local Kubernetes cluster for DriveHub, created with:
+#   kind create cluster --config k8s/kind-config.yaml
+#
+# kind runs every Kubernetes "node" as a Docker container on this Mac:
+#   drivehub-control-plane   runs the Kubernetes API server, scheduler, etcd (the cluster's brain)
+#   drivehub-worker          runs our pods
+#   drivehub-worker2         runs our pods
+# Two workers let us watch the scheduler spread pods across machines and see what happens when one goes away.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: drivehub
+nodes:
+  - role: control-plane
+    # A real cluster gets traffic through a cloud load balancer. kind has none, so we forward
+    # host port 80 (http://localhost) into the cluster. 30080 is a NodePort: Kubernetes opens it on every
+    # node and sends it to the gateway (Traefik) Service, whichever node the Traefik pod runs on.
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 80
+        listenAddress: "127.0.0.1"   # only this Mac, not other machines on your Wi-Fi
+        protocol: TCP
+  - role: worker
+  - role: worker

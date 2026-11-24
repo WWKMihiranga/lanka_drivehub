@@ -1,0 +1,11 @@
+# A namespace is a folder for resources: names only need to be unique inside it, and
+# `kubectl delete namespace drivehub` removes the whole app in one go (but not the cluster or Traefik).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: drivehub
+  labels:
+    # Pod Security Admission: the API server REJECTS any pod here that could run as root, escalate
+    # privileges, keep Linux capabilities or skip seccomp. "restricted" is the strictest built-in level.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
