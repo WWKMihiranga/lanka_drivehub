@@ -35,6 +35,54 @@ would need many network calls, with none of the benefits of independent services
 only parts with an **asynchronous** boundary. SMS delivery has one (the outbox); identity doesn't
 (its sign-in changes other modules' data inside one transaction).
 
+## Local environment was cleaned up (2026-11-24): how to get it back
+
+To free disk space, everything this project had installed or downloaded on this Mac was removed
+after Phase 4. **The code, `.env` and git history were kept.** Nothing belonging to other projects
+was touched (for example `mysql:8.4`, the `drivehub-mysql-1` container and the `drivehub_*` volumes
+belong to `~/Developer/NestJs/drive-hub` and are still there).
+
+### What was removed
+
+| Item | Notes |
+|---|---|
+| kind cluster `drivehub` (3 node containers, their disks, network `kind`, kube context `kind-drivehub`) | All cluster data: MySQL/RabbitMQ volumes, Grafana, Prometheus history |
+| Compose stacks `drivehub-stack` and `drivehub-k8s` (containers, networks, volumes `drivehub-stack_mysql-data`, `drivehub-k8s_mysql-data`) | Demo data is re-seeded on the next start |
+| Our images: `drivehub/backend` (dev, 0.1.0–0.3.0), `drivehub/frontend` (dev, 0.1.0, 0.2.0), `drivehub/notification-service` (0.1.0, 0.2.0) | Rebuilt by `k8s/up.sh` or `docker compose up --build` |
+| Pulled images: `eclipse-temurin:21-jdk`, `eclipse-temurin:21-jre`, `node:22-alpine`, `rabbitmq:4.2-management-alpine`, `adminer:5`, `kindest/node` (v1.37.0), `testcontainers/ryuk:0.14.0`, `ghcr.io/yannh/kubeconform:v0.7.0`, `curlimages/curl:8.11.1` | Downloaded again automatically when needed |
+| Docker build cache (all of it was created by this project's builds) | First image builds are slow again (~13 min backend, ~3 min frontend on a slow line) |
+| Homebrew: `kind` 0.33.0, `helm` 4.3.2, plus Helm's cache and repo list | `kubectl` was installed before this project and was kept |
+| Build output inside the project: `frontend/node_modules`, `frontend/.next`, `frontend/out`, `backend/target`, `notification-service/target`, `k8s/overlays/local/secrets/` | Recreated by the build commands / `k8s/up.sh` |
+
+**Kept on purpose**, because other projects share them: the Maven repository (`~/.m2`, ~640 MB) and the
+pnpm store (`~/Library/pnpm/store`, ~2.1 GB). To trim them later: `pnpm store prune`, and delete old
+versions under `~/.m2/repository`.
+
+### Get it back (in this order)
+
+```bash
+# 0. Docker Desktop running, with about 8 GB of memory (Settings > Resources)
+
+# 1. Tools
+brew install kind helm
+
+# 2. Check the code still builds and passes (downloads dependencies again)
+(cd backend && ./mvnw verify)
+(cd notification-service && ./mvnw verify)
+(cd frontend && pnpm install && pnpm lint && pnpm typecheck && pnpm test)
+
+# 3a. Docker Compose stack (Phase 1): http://localhost:3000
+docker compose up -d --build
+
+# 3b. OR the Kubernetes setup (Phases 2-4): http://localhost
+docker compose down          # if 3a is running
+k8s/up.sh                    # cluster, Traefik, metrics-server, Prometheus/Grafana, app (15-30 min the first time)
+```
+
+`k8s/up.sh` recreates the cluster, installs the platform charts at the pinned versions, builds the images
+with the tags in `k8s/overlays/local/kustomization.yaml`, and writes `k8s/overlays/local/secrets/` from `.env`.
+To remove it all again: `k8s/down.sh`, then `docker builder prune` and `docker image rm` for the images above.
+
 ## Requirements
 
 | Tool | Version used | Needed from |
